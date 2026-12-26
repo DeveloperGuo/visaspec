@@ -1,0 +1,22 @@
+{
+  "name": "visaspec",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "100% on-device, zero-upload passport & visa photo formatter with MediaPipe auto-framing, biometric checks, and 300-DPI 4x6 print sheets",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/prerender-seo.mjs",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "verify": "npm test && npm run build"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.22"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0",
+    "vitest": "^2.1.8"
+  }
+}

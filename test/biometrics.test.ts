@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { SPEC_BY_ID } from "../src/data/specs";
+import {
+  DEFAULT_CROP,
+  computeAutoCropFromLandmarks,
+  computePrintSheetLayout,
+  evaluateCompliance,
+  mmToPixels,
+} from "../src/lib/biometrics";
+
+describe("biometric geometry math", () => {
+  it("converts millimeters to 300-DPI pixels accurately", () => {
+    expect(mmToPixels(50.8, 300)).toBe(600);
+    expect(mmToPixels(35, 300)).toBe(413);
+    expect(mmToPixels(45, 300)).toBe(531);
+  });
+
+  it("packs optimal photo counts onto a 4x6 inch sheet at 300 DPI", () => {
+    const us = computePrintSheetLayout(SPEC_BY_ID.get("us-passport")!);
+    expect(us.sheetWidthPx).toBe(1800);
+    expect(us.sheetHeightPx).toBe(1200);
+    expect(us.count).toBe(6);
+
+    const jpVisa = computePrintSheetLayout(SPEC_BY_ID.get("japan-visa")!);
+    expect(jpVisa.count).toBe(6);
+
+    const jp35 = computePrintSheetLayout(SPEC_BY_ID.get("japan-passport")!);
+    expect(jp35.count).toBe(8);
+
+    const canada = computePrintSheetLayout(SPEC_BY_ID.get("canada-passport")!);
+    expect(canada.count).toBe(4);
+    expect(canada.rotated).toBe(true);
+  });
+
+  it("computes auto-crop rotation, zoom, and offsets from facial landmarks", () => {
+    const spec = SPEC_BY_ID.get("us-passport")!;
+    const landmarks = {
+      leftEye: { x: 0.42, y: 0.43 },
+      rightEye: { x: 0.58, y: 0.45 }, // slightly tilted
+      forehead: { x: 0.5, y: 0.3 },
+      chin: { x: 0.5, y: 0.66 },
+    };
+    const crop = computeAutoCropFromLandmarks(landmarks, 1000, 1200, spec);
+    expect(crop.rotationDeg).toBeLessThan(0);
+    expect(crop.zoom).toBeGreaterThanOrEqual(0.8);
+    expect(crop.zoom).toBeLessThanOrEqual(3.5);
+    expect(Math.abs(crop.offsetX)).toBeLessThan(0.5);
+    expect(Math.abs(crop.offsetY)).toBeLessThan(0.5);
+
+    const checks = evaluateCompliance({
+      crop,
+      imgW: 1000,
+      imgH: 1200,
+      spec,
+      landmarks,
+      estimatedKb: 140,
+    });
+    expect(checks.find((c) => c.id === "geometry")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "head-ratio")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "eye-line")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "filesize")?.status).toBe("pass");
+  });
+
+  it("flags oversized digital files and undersized China COVA files", () => {
+    const ds160 = SPEC_BY_ID.get("us-visa-ds160")!;
+    const over = evaluateCompliance({
+      crop: DEFAULT_CROP,
+      imgW: 800,
+      imgH: 800,
+      spec: ds160,
+      estimatedKb: 310,
+    });
+    expect(over.find((c) => c.id === "filesize")?.status).toBe("fail");
+
+    const china = SPEC_BY_ID.get("china-visa")!;
+    const under = evaluateCompliance({
+      crop: DEFAULT_CROP,
+      imgW: 800,
+      imgH: 1000,
+      spec: china,
+      estimatedKb: 25,
+    });
+    expect(under.find((c) => c.id === "filesize")?.status).toBe("warn");
+  });
+});

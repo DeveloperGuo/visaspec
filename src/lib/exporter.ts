@@ -3,10 +3,13 @@ import {
   computePrintSheetLayout,
   getCoverScale,
   type CropTransform,
+  type PrintPackMode,
 } from "./biometrics";
+import { dataUrlToUint8Array, setJpegDpi } from "./jpegDpi";
 
 export interface EncodedJpeg {
   dataUrl: string;
+  bytes: Uint8Array;
   sizeKb: number;
   quality: number;
 }
@@ -135,14 +138,17 @@ export function renderSinglePhotoCanvas(
 
 export function encodeJpegWithinBounds(
   canvas: HTMLCanvasElement,
-  opts: { minKb?: number; maxKb?: number } = {},
+  opts: { minKb?: number; maxKb?: number; dpi?: number } = {},
 ): EncodedJpeg {
   const maxKb = opts.maxKb;
   const minKb = opts.minKb;
+  const dpi = opts.dpi ?? 300;
 
   const tryEncode = (q: number): EncodedJpeg => {
     const dataUrl = canvas.toDataURL("image/jpeg", q);
-    return { dataUrl, sizeKb: dataUrlSizeKb(dataUrl), quality: q };
+    const rawBytes = dataUrlToUint8Array(dataUrl);
+    const bytes = setJpegDpi(rawBytes, dpi);
+    return { dataUrl, bytes, sizeKb: bytes.byteLength / 1024, quality: q };
   };
 
   let best = tryEncode(0.92);
@@ -174,9 +180,10 @@ export function renderPrintSheetCanvas(
   img: HTMLImageElement | HTMLCanvasElement,
   crop: CropTransform,
   spec: DocumentSpec,
-  opts: { watermark?: boolean } = {},
-): { canvas: HTMLCanvasElement; count: number } {
-  const layout = computePrintSheetLayout(spec, 6, 4, 300);
+  opts: { watermark?: boolean; packMode?: PrintPackMode } = {},
+): { canvas: HTMLCanvasElement; count: number; bytes: Uint8Array; previewUrl: string } {
+  const packMode = opts.packMode ?? "safe_bleed";
+  const layout = computePrintSheetLayout(spec, 6, 4, 300, packMode);
   const canvas = document.createElement("canvas");
   canvas.width = layout.sheetWidthPx;
   canvas.height = layout.sheetHeightPx;
@@ -227,7 +234,9 @@ export function renderPrintSheetCanvas(
     );
   }
 
-  return { canvas, count: layout.count };
+  const previewUrl = canvas.toDataURL("image/jpeg", 0.9);
+  const bytes = setJpegDpi(dataUrlToUint8Array(previewUrl), 300);
+  return { canvas, count: layout.count, bytes, previewUrl };
 }
 
 export function createSamplePortraitImage(): Promise<HTMLImageElement> {

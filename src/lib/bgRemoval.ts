@@ -1,4 +1,13 @@
+import type { FaceLandmarksSummary } from "./biometrics";
+
 export type BgFeatherMode = "tight" | "balanced" | "soft";
+
+export interface RoiRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface PortraitMask {
   probs: Float32Array;
@@ -6,6 +15,7 @@ export interface PortraitMask {
   height: number;
   isBackgroundMask: boolean;
   modelName: string;
+  roi: RoiRect | null;
 }
 
 const FEATHER_THRESHOLDS: Record<BgFeatherMode, [number, number]> = {
@@ -22,7 +32,6 @@ export function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * Converts a background probability [0..1] into a foreground alpha byte [0..255].
- * Higher background probability yields lower alpha (more transparent).
  */
 export function computeForegroundAlpha(
   bgProb: number,
@@ -56,6 +65,76 @@ export function buildAlphaMaskBytes(
     out[idx + 3] = alpha;
   }
   return out;
+}
+
+/**
+ * Computes a tighter head-and-shoulders ROI around a detected face so MediaPipe's
+ * 256×256 segmentation mask dedicates 2–3× more detail to hair and ears on wide selfies.
+ */
+export function computeSegmentationRoi(
+  landmarks: FaceLandmarksSummary | null | undefined,
+  imgW: number,
+  imgH: number,
+): RoiRect | null {
+  if (!landmarks || !(imgW > 0) || !(imgH > 0)) return null;
+
+  const fToC = Math.max(0.05, landmarks.chin.y - landmarks.forehead.y);
+  const headH = Math.min(1, fToC * 1.36);
+  // If the face already occupies >= 45% of the photo height, full-frame is already tight.
+  if (headH >= 0.45) return null;
+
+  const cx = ((landmarks.leftEye.x + landmarks.rightEye.x) / 2) * imgW;
+  const crownY = Math.max(0, landmarks.forehead.y - fToC * 0.36) * imgH;
+  const headHPx = headH * imgH;
+
+  const roiH = Math.min(imgH, Math.round(headHPx * 2.4));
+  const roiW = Math.min(imgW, Math.round(Math.max(headHPx * 2.8, roiH * 0.9)));
+  if (roiW * roiH >= imgW * imgH * 0.72) return null;
+
+  const rawX = Math.round(cx - roiW / 2);
+  const rawY = Math.round(crownY - headHPx * 0.32);
+
+  const x = Math.max(0, Math.min(imgW - roiW, rawX));
+  const y = Math.max(0, Math.min(imgH - roiH, rawY));
+  return { x, y, width: roiW, height: roiH };
+}
+
+export function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "").trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return [r, g, b];
+  }
+  if (clean.length === 6) {
+    return [
+      parseInt(clean.slice(0, 2), 16) || 255,
+      parseInt(clean.slice(2, 4), 16) || 255,
+      parseInt(clean.slice(4, 6), 16) || 255,
+    ];
+  }
+  return [255, 255, 255];
+}
+
+/**
+ * Lightly lifts semi-transparent edge pixels toward the target studio backdrop
+ * to suppress dark/warm wall halos around hair strands.
+ */
+export function decontaminateAlphaEdges(
+  rgba: Uint8ClampedArray,
+  bgRgb: [number, number, number],
+): void {
+  const [br, bg, bb] = bgRgb;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const a = rgba[i + 3];
+    if (a > 8 && a < 235) {
+      const blend = (1 - a / 255) * 0.45;
+      rgba[i] = Math.round(rgba[i] * (1 - blend) + br * blend);
+      rgba[i + 1] = Math.round(rgba[i + 1] * (1 - blend) + bg * blend);
+      rgba[i + 2] = Math.round(rgba[i + 2] * (1 - blend) + bb * blend);
+    }
+  }
 }
 
 interface MPMaskLike {
@@ -123,10 +202,25 @@ async function getSegmenter(): Promise<{ instance: SegmenterInstance; modelName:
 
 export async function segmentPortraitForeground(
   image: HTMLImageElement | HTMLCanvasElement,
+  landmarks?: FaceLandmarksSummary | null,
 ): Promise<PortraitMask | null> {
   try {
     const { instance, modelName } = await getSegmenter();
-    const result = instance.segment(image);
+    const imgW = image instanceof HTMLImageElement ? image.naturalWidth || image.width : image.width;
+    const imgH = image instanceof HTMLImageElement ? image.naturalHeight || image.height : image.height;
+    const roi = computeSegmentationRoi(landmarks, imgW, imgH);
+
+    let inputTarget: HTMLImageElement | HTMLCanvasElement = image;
+    if (roi) {
+      const roiCanvas = document.createElement("canvas");
+      roiCanvas.width = roi.width;
+      roiCanvas.height = roi.height;
+      const rctx = roiCanvas.getContext("2d")!;
+      rctx.drawImage(image, roi.x, roi.y, roi.width, roi.height, 0, 0, roi.width, roi.height);
+      inputTarget = roiCanvas;
+    }
+
+    const result = instance.segment(inputTarget);
     const masks = result.confidenceMasks ?? [];
     if (masks.length === 0) return null;
 
@@ -143,7 +237,8 @@ export async function segmentPortraitForeground(
         width: mask.width,
         height: mask.height,
         isBackgroundMask,
-        modelName,
+        modelName: roi ? `${modelName} (ROI HD)` : modelName,
+        roi,
       };
     } finally {
       for (const m of masks) {
@@ -163,9 +258,16 @@ export function renderCutoutCanvas(
   image: HTMLImageElement | HTMLCanvasElement,
   mask: PortraitMask,
   mode: BgFeatherMode = "balanced",
+  bgHex = "#FFFFFF",
 ): HTMLCanvasElement {
   const imgW = image instanceof HTMLImageElement ? image.naturalWidth || image.width : image.width;
   const imgH = image instanceof HTMLImageElement ? image.naturalHeight || image.height : image.height;
+
+  // Keep working cutout <= 1600px on longest side for fast, smooth mobile edge processing.
+  const maxDim = 1600;
+  const scale = Math.min(1, maxDim / Math.max(imgW, imgH));
+  const outW = Math.max(1, Math.round(imgW * scale));
+  const outH = Math.max(1, Math.round(imgH * scale));
 
   const maskCanvas = document.createElement("canvas");
   maskCanvas.width = mask.width;
@@ -175,11 +277,15 @@ export function renderCutoutCanvas(
     isBackgroundMask: mask.isBackgroundMask,
     mode,
   });
-  mctx.putImageData(new ImageData(bytes as Uint8ClampedArray<ArrayBuffer>, mask.width, mask.height), 0, 0);
+  mctx.putImageData(
+    new ImageData(bytes as Uint8ClampedArray<ArrayBuffer>, mask.width, mask.height),
+    0,
+    0,
+  );
 
   const outCanvas = document.createElement("canvas");
-  outCanvas.width = imgW;
-  outCanvas.height = imgH;
+  outCanvas.width = outW;
+  outCanvas.height = outH;
   const ctx = outCanvas.getContext("2d")!;
 
   ctx.imageSmoothingEnabled = true;
@@ -187,14 +293,33 @@ export function renderCutoutCanvas(
   if ("filter" in ctx) {
     ctx.filter = "blur(1.2px)";
   }
-  ctx.drawImage(maskCanvas, 0, 0, imgW, imgH);
+  if (mask.roi) {
+    ctx.drawImage(
+      maskCanvas,
+      Math.round(mask.roi.x * scale),
+      Math.round(mask.roi.y * scale),
+      Math.round(mask.roi.width * scale),
+      Math.round(mask.roi.height * scale),
+    );
+  } else {
+    ctx.drawImage(maskCanvas, 0, 0, outW, outH);
+  }
   if ("filter" in ctx) {
     ctx.filter = "none";
   }
 
   ctx.globalCompositeOperation = "source-in";
-  ctx.drawImage(image, 0, 0, imgW, imgH);
+  ctx.drawImage(image, 0, 0, outW, outH);
   ctx.globalCompositeOperation = "source-over";
+
+  // Decontaminate semi-transparent hair/shoulder boundary pixels.
+  try {
+    const imgData = ctx.getImageData(0, 0, outW, outH);
+    decontaminateAlphaEdges(imgData.data, hexToRgb(bgHex));
+    ctx.putImageData(imgData, 0, 0);
+  } catch {
+    // Ignore readback errors in restricted contexts.
+  }
 
   return outCanvas;
 }

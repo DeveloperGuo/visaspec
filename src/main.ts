@@ -7,7 +7,14 @@ import {
   evaluateCompliance,
   type CropTransform,
   type FaceLandmarksSummary,
+  type PrintPackMode,
 } from "./lib/biometrics";
+import {
+  renderCutoutCanvas,
+  segmentPortraitForeground,
+  type BgFeatherMode,
+  type PortraitMask,
+} from "./lib/bgRemoval";
 import {
   createSamplePortraitImage,
   drawBiometricOverlay,
@@ -17,13 +24,8 @@ import {
   renderPrintSheetCanvas,
   renderSinglePhotoCanvas,
 } from "./lib/exporter";
-import {
-  renderCutoutCanvas,
-  segmentPortraitForeground,
-  type BgFeatherMode,
-  type PortraitMask,
-} from "./lib/bgRemoval";
 import { detectFaceSummary } from "./lib/faceAlign";
+import { downloadJpegBytes } from "./lib/jpegDpi";
 
 declare global {
   interface Window {
@@ -41,15 +43,21 @@ interface AppState {
   bgEnabled: boolean;
   bgFeather: BgFeatherMode;
   bgColorOverride: string | null;
+  packMode: PrintPackMode;
   bgBusy: boolean;
+  autoFixBusy: boolean;
   showGuides: boolean;
   watermarkPreview: boolean;
   aiStatus: string;
   aiBusy: boolean;
-  digitalDataUrl: string;
+  digitalBytes: Uint8Array | null;
   digitalSizeKb: number;
-  sheetDataUrl: string;
+  sheetBytes: Uint8Array | null;
+  sheetPreviewUrl: string;
   sheetCount: number;
+  cameraOpen: boolean;
+  cameraFacing: "user" | "environment";
+  cameraTimerSec: 0 | 3;
 }
 
 const SSG_SLUG = typeof window !== "undefined" ? window.__VISASPEC_SLUG__ : undefined;
@@ -75,8 +83,10 @@ const BG_SWATCHES: ReadonlyArray<{ id: string; label: string; color: string | nu
   { id: "blue", label: "Light Blue", color: "#E8F1FA" },
 ];
 
+const initialSpec = resolveInitialSpec();
+
 const state: AppState = {
-  spec: resolveInitialSpec(),
+  spec: initialSpec,
   image: null,
   crop: { ...DEFAULT_CROP },
   landmarks: null,
@@ -85,16 +95,38 @@ const state: AppState = {
   bgEnabled: false,
   bgFeather: "balanced",
   bgColorOverride: null,
+  packMode: "safe_bleed",
   bgBusy: false,
+  autoFixBusy: false,
   showGuides: true,
   watermarkPreview: false,
-  aiStatus: "Tip: Load your photo (or try the sample portrait) — zero uploads, runs 100% locally.",
+  aiStatus: "Tip: Snap a live photo with the camera guide or upload a selfie — zero uploads, runs 100% locally.",
   aiBusy: false,
-  digitalDataUrl: "",
+  digitalBytes: null,
   digitalSizeKb: 0,
-  sheetDataUrl: "",
-  sheetCount: computePrintSheetLayout(resolveInitialSpec()).count,
+  sheetBytes: null,
+  sheetPreviewUrl: "",
+  sheetCount: computePrintSheetLayout(initialSpec, 6, 4, 300, "safe_bleed").count,
+  cameraOpen: false,
+  cameraFacing: "user",
+  cameraTimerSec: 0,
 };
+
+let exportTimer: number | null = null;
+let activeStream: MediaStream | null = null;
+let countdownHandle: number | null = null;
+
+function esc(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function getRelativeSpecHref(slug: string): string {
+  return SSG_SLUG ? `../${slug}/` : `./${slug}/`;
+}
 
 function getActiveSource(): HTMLImageElement | HTMLCanvasElement | null {
   if (state.bgEnabled && state.cutoutCanvas) {
@@ -113,61 +145,55 @@ function getActiveBgLabel(): string {
   return hit ? hit.label : state.bgColorOverride;
 }
 
-function esc(s: string): string {
-  return s
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function getRelativeSpecHref(slug: string): string {
-  return SSG_SLUG ? `../${slug}/` : `./${slug}/`;
-}
-
-function downloadDataUrl(dataUrl: string, filename: string): void {
-  const a = document.createElement("a");
-  a.href = dataUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
-function refreshExportsAndPreview(): void {
+/**
+ * Fast <4ms preview redraw used during touch drag & slider input for 60 FPS mobile feel.
+ */
+function renderPreviewOnly(): void {
   const previewCanvas = document.getElementById("preview-canvas") as HTMLCanvasElement | null;
+  if (!previewCanvas) return;
+
+  const source = getActiveSource();
+  const bgColor = getActiveBgColor();
+  const spec = state.spec;
+  const maxW = 360;
+  const aspect = spec.digitalHeightPx / spec.digitalWidthPx;
+  const cw = aspect > 1 ? Math.round(maxW / aspect) : maxW;
+  const ch = Math.round(cw * aspect);
+
+  if (previewCanvas.width !== cw || previewCanvas.height !== ch) {
+    previewCanvas.width = cw;
+    previewCanvas.height = ch;
+  }
+  const ctx = previewCanvas.getContext("2d")!;
+
+  if (source) {
+    drawCroppedPhoto(ctx, source, cw, ch, state.crop, bgColor);
+    if (state.watermarkPreview) {
+      drawWatermark(ctx, cw, ch);
+    }
+    if (state.showGuides) {
+      drawBiometricOverlay(ctx, cw, ch, spec);
+    }
+  } else {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, cw, ch);
+    drawBiometricOverlay(ctx, cw, ch, spec);
+    ctx.fillStyle = "#6b7280";
+    ctx.font = "600 13px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("Tap Take Photo, Upload, or Try Sample", cw / 2, ch - 26);
+  }
+}
+
+function rebuildExports(): void {
+  if (exportTimer !== null) {
+    window.clearTimeout(exportTimer);
+    exportTimer = null;
+  }
   const source = getActiveSource();
   const bgColor = getActiveBgColor();
   const spec = state.spec;
   const specWithBg: DocumentSpec = { ...spec, bgColor };
-
-  if (previewCanvas) {
-    const maxW = 360;
-    const aspect = spec.digitalHeightPx / spec.digitalWidthPx;
-    const cw = aspect > 1 ? Math.round(maxW / aspect) : maxW;
-    const ch = Math.round(cw * aspect);
-    previewCanvas.width = cw;
-    previewCanvas.height = ch;
-    const ctx = previewCanvas.getContext("2d")!;
-
-    if (source) {
-      drawCroppedPhoto(ctx, source, cw, ch, state.crop, bgColor);
-      if (state.watermarkPreview) {
-        drawWatermark(ctx, cw, ch);
-      }
-      if (state.showGuides) {
-        drawBiometricOverlay(ctx, cw, ch, spec);
-      }
-    } else {
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, cw, ch);
-      drawBiometricOverlay(ctx, cw, ch, spec);
-      ctx.fillStyle = "#6b7280";
-      ctx.font = "600 13px system-ui, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("Upload a photo or tap Try Sample", cw / 2, ch - 26);
-    }
-  }
 
   if (source) {
     const singleCanvas = renderSinglePhotoCanvas(source, state.crop, specWithBg, {
@@ -176,24 +202,49 @@ function refreshExportsAndPreview(): void {
     const encoded = encodeJpegWithinBounds(singleCanvas, {
       minKb: spec.minKb,
       maxKb: spec.maxKb,
+      dpi: 300,
     });
-    state.digitalDataUrl = encoded.dataUrl;
+    state.digitalBytes = encoded.bytes;
     state.digitalSizeKb = encoded.sizeKb;
 
     const sheet = renderPrintSheetCanvas(source, state.crop, specWithBg, {
       watermark: state.watermarkPreview,
+      packMode: state.packMode,
     });
-    state.sheetDataUrl = sheet.canvas.toDataURL("image/jpeg", 0.9);
+    state.sheetBytes = sheet.bytes;
+    state.sheetPreviewUrl = sheet.previewUrl;
     state.sheetCount = sheet.count;
   } else {
-    state.digitalDataUrl = "";
+    state.digitalBytes = null;
     state.digitalSizeKb = 0;
-    state.sheetDataUrl = "";
-    state.sheetCount = computePrintSheetLayout(spec).count;
+    state.sheetBytes = null;
+    state.sheetPreviewUrl = "";
+    state.sheetCount = computePrintSheetLayout(spec, 6, 4, 300, state.packMode).count;
   }
 
   renderBgControls();
   renderComplianceAndExport();
+}
+
+function scheduleExportRebuild(delayMs = 240): void {
+  if (exportTimer !== null) {
+    window.clearTimeout(exportTimer);
+  }
+  exportTimer = window.setTimeout(() => {
+    exportTimer = null;
+    rebuildExports();
+  }, delayMs);
+}
+
+function refreshAllImmediate(): void {
+  renderPreviewOnly();
+  rebuildExports();
+}
+
+function flushPendingExports(): void {
+  if (exportTimer !== null) {
+    rebuildExports();
+  }
 }
 
 function renderBgControls(): void {
@@ -209,7 +260,7 @@ function renderBgControls(): void {
     <div class="bg-controls-head">
       <label class="guide-toggle">
         <input type="checkbox" id="bg-enable-toggle"${state.bgEnabled ? " checked" : ""}${hasMask ? "" : " disabled"} />
-        <span>Use Clean Studio Background${hasMask ? "" : " (run Remove BG first)"}</span>
+        <span>Use Clean Studio Background${hasMask ? "" : " (run Auto-Fix or Remove BG)"}</span>
       </label>
     </div>
     ${
@@ -246,7 +297,7 @@ function renderBgControls(): void {
 
   host.querySelector<HTMLInputElement>("#bg-enable-toggle")?.addEventListener("change", (ev) => {
     state.bgEnabled = (ev.target as HTMLInputElement).checked;
-    refreshExportsAndPreview();
+    refreshAllImmediate();
   });
 
   host.querySelectorAll<HTMLButtonElement>("[data-feather]").forEach((btn) => {
@@ -254,10 +305,15 @@ function renderBgControls(): void {
       const mode = btn.dataset.feather as BgFeatherMode;
       state.bgFeather = mode;
       if (state.image && state.portraitMask) {
-        state.cutoutCanvas = renderCutoutCanvas(state.image, state.portraitMask, mode);
+        state.cutoutCanvas = renderCutoutCanvas(
+          state.image,
+          state.portraitMask,
+          mode,
+          getActiveBgColor(),
+        );
         state.bgEnabled = true;
       }
-      refreshExportsAndPreview();
+      refreshAllImmediate();
     });
   });
 
@@ -266,8 +322,16 @@ function renderBgControls(): void {
       const hit = BG_SWATCHES.find((s) => s.id === btn.dataset.bgSwatch);
       if (!hit) return;
       state.bgColorOverride = hit.color;
+      if (state.image && state.portraitMask) {
+        state.cutoutCanvas = renderCutoutCanvas(
+          state.image,
+          state.portraitMask,
+          state.bgFeather,
+          getActiveBgColor(),
+        );
+      }
       state.bgEnabled = true;
-      refreshExportsAndPreview();
+      refreshAllImmediate();
     });
   });
 }
@@ -276,7 +340,8 @@ function renderSpecDetails(): void {
   const host = document.getElementById("spec-details");
   if (!host) return;
   const spec = state.spec;
-  const layout = computePrintSheetLayout(spec);
+  const safeLayout = computePrintSheetLayout(spec, 6, 4, 300, "safe_bleed");
+  const maxLayout = computePrintSheetLayout(spec, 6, 4, 300, "max_pack");
   const sizeCapText =
     spec.minKb && spec.maxKb
       ? `${spec.minKb}–${spec.maxKb} KB`
@@ -293,12 +358,12 @@ function renderSpecDetails(): void {
         <table class="spec-table">
           <tbody>
             <tr><th>Physical Print Size</th><td>${esc(spec.sizeLabel)}</td></tr>
-            <tr><th>Digital Pixel Size</th><td>${spec.digitalWidthPx} × ${spec.digitalHeightPx} px</td></tr>
+            <tr><th>Digital Pixel Size</th><td>${spec.digitalWidthPx} × ${spec.digitalHeightPx} px (300 DPI)</td></tr>
             <tr><th>Head Height (Crown–Chin)</th><td>${spec.headMinPct}% – ${spec.headMaxPct}% of frame</td></tr>
             <tr><th>Eye Line (from bottom)</th><td>${spec.eyeMinPct}% – ${spec.eyeMaxPct}% of frame</td></tr>
             <tr><th>Background</th><td><span class="swatch" style="background:${spec.bgColor};"></span> ${esc(spec.bgLabel)}</td></tr>
             <tr><th>File Size Target</th><td>${esc(sizeCapText)}</td></tr>
-            <tr><th>4×6" Sheet Packing</th><td><strong>${layout.count}× copies</strong> @ 300 DPI</td></tr>
+            <tr><th>4×6" Sheet Packing</th><td><strong>${safeLayout.count}× safe bleed</strong> · ${maxLayout.count}× max pack</td></tr>
           </tbody>
         </table>
       </div>
@@ -334,18 +399,20 @@ function renderComplianceAndExport(): void {
   if (!summaryHost || !checksHost || !exportHost) return;
 
   const spec = state.spec;
-  const layout = computePrintSheetLayout(spec);
+  const safeLayout = computePrintSheetLayout(spec, 6, 4, 300, "safe_bleed");
+  const maxLayout = computePrintSheetLayout(spec, 6, 4, 300, "max_pack");
+  const activeLayout = state.packMode === "safe_bleed" ? safeLayout : maxLayout;
   const capLabel =
     spec.minKb && spec.maxKb
       ? `${spec.minKb}–${spec.maxKb} KB`
       : spec.maxKb
         ? `≤ ${spec.maxKb} KB`
-        : "JPEG";
+        : "300 DPI";
 
   summaryHost.innerHTML = `
     <div class="stat-box"><small>Print</small><strong>${esc(spec.sizeLabel)}</strong></div>
     <div class="stat-box"><small>Digital</small><strong>${spec.digitalWidthPx}×${spec.digitalHeightPx}px</strong></div>
-    <div class="stat-box"><small>4×6" Sheet</small><strong>${layout.count}× copies</strong></div>
+    <div class="stat-box"><small>4×6" Sheet</small><strong>${activeLayout.count}× (${state.packMode === "safe_bleed" ? "Safe" : "Max"})</strong></div>
     <div class="stat-box"><small>Cap</small><strong>${esc(capLabel)}</strong></div>
   `;
 
@@ -379,34 +446,53 @@ function renderComplianceAndExport(): void {
         <span class="check-dot" aria-hidden="true">!</span>
         <div>
           <strong>Waiting for a photo</strong>
-          <p>Upload a front-facing portrait in good light, or click <strong>Try Sample Portrait</strong> to test instant auto-alignment &amp; export.</p>
+          <p>Tap <strong>Take Photo (Camera)</strong> for live biometric framing, upload a selfie, or click <strong>Try Sample</strong>.</p>
         </div>
       </div>
     `;
   }
 
-  const ready = Boolean(state.digitalDataUrl);
+  const ready = Boolean(state.digitalBytes);
   exportHost.innerHTML = `
+    <div class="pack-toggle-wrap">
+      <span class="bg-label">4×6" Print Layout</span>
+      <div class="seg-group">
+        <button type="button" class="seg-btn${state.packMode === "safe_bleed" ? " active" : ""}" data-pack="safe_bleed">
+          Safe Bleed (${safeLayout.count}×)
+        </button>
+        <button type="button" class="seg-btn${state.packMode === "max_pack" ? " active" : ""}" data-pack="max_pack">
+          Max Pack (${maxLayout.count}×)
+        </button>
+      </div>
+      <small class="pack-hint">
+        ${
+          state.packMode === "safe_bleed"
+            ? "Safe Bleed leaves ≥ 0.2\" border so CVS/Walgreens/Costco borderless overscan won't clip your photo undersized."
+            : "Max Pack fills edge-to-edge — print strictly at 100% scale / \"No Crop\" or edges may be trimmed."
+        }
+      </small>
+    </div>
+
     <div class="export-status">
       ${
         ready
-          ? `<strong>Ready locally:</strong> Digital JPEG <code>${state.digitalSizeKb.toFixed(0)} KB</code> · 4×6" sheet <code>${state.sheetCount}× photos @ 300 DPI</code>`
-          : `Load a photo above to unlock instant local JPEG &amp; 4×6" sheet exports.`
+          ? `<strong>Ready locally (300 DPI JFIF):</strong> Digital <code>${state.digitalSizeKb.toFixed(0)} KB</code> · 4×6" sheet <code>${state.sheetCount}× photos</code>`
+          : `Load or snap a photo to unlock instant local 300-DPI exports.`
       }
     </div>
     <div class="export-btns">
       <button type="button" class="btn btn-primary" id="dl-digital-btn"${ready ? "" : " disabled"}>
-        Download Digital Photo (JPG)
+        Download Digital Photo (JPG · 300 DPI)
       </button>
       <button type="button" class="btn btn-dark" id="dl-sheet-btn"${ready ? "" : " disabled"}>
         Download 4×6" Print Sheet (${state.sheetCount}× Photos)
       </button>
     </div>
     ${
-      state.sheetDataUrl
+      state.sheetPreviewUrl
         ? `<div class="sheet-preview-wrap">
-            <img src="${state.sheetDataUrl}" alt="4x6 printable passport sheet preview" class="sheet-preview-img" />
-            <small>Print at <strong>100% scale (no fit-to-page)</strong> on 4×6" photo paper at CVS, Walgreens, Costco, or Lawson/7-Eleven (~$0.19–$0.39).</small>
+            <img src="${state.sheetPreviewUrl}" alt="4x6 printable passport sheet preview" class="sheet-preview-img" />
+            <small>Prints for ~$0.19–$0.39 at CVS, Walgreens, Costco, or Lawson/7-Eleven in Japan (100% scale).</small>
           </div>`
         : ""
     }
@@ -419,17 +505,25 @@ function renderComplianceAndExport(): void {
     </p>
   `;
 
+  exportHost.querySelectorAll<HTMLButtonElement>("[data-pack]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.packMode = btn.dataset.pack as PrintPackMode;
+      rebuildExports();
+    });
+  });
   exportHost.querySelector("#dl-digital-btn")?.addEventListener("click", () => {
-    if (!state.digitalDataUrl) return;
-    downloadDataUrl(state.digitalDataUrl, `visaspec-${spec.slug}-digital.jpg`);
+    flushPendingExports();
+    if (!state.digitalBytes) return;
+    downloadJpegBytes(state.digitalBytes, `visaspec-${spec.slug}-digital.jpg`);
   });
   exportHost.querySelector("#dl-sheet-btn")?.addEventListener("click", () => {
-    if (!state.sheetDataUrl) return;
-    downloadDataUrl(state.sheetDataUrl, `visaspec-${spec.slug}-4x6-sheet.jpg`);
+    flushPendingExports();
+    if (!state.sheetBytes) return;
+    downloadJpegBytes(state.sheetBytes, `visaspec-${spec.slug}-4x6-${state.packMode}.jpg`);
   });
   exportHost.querySelector<HTMLInputElement>("#wm-toggle-input")?.addEventListener("change", (ev) => {
     state.watermarkPreview = (ev.target as HTMLInputElement).checked;
-    refreshExportsAndPreview();
+    refreshAllImmediate();
   });
 }
 
@@ -445,74 +539,115 @@ function syncSliders(): void {
 }
 
 function syncActionButtons(): void {
+  const busyAny = state.aiBusy || state.bgBusy || state.autoFixBusy;
+  const autoFixBtn = document.getElementById("auto-fix-btn") as HTMLButtonElement | null;
+  if (autoFixBtn) {
+    autoFixBtn.disabled = busyAny || !state.image;
+    autoFixBtn.textContent = state.autoFixBusy ? "Auto-fixing…" : "1-Tap Auto-Fix (AI)";
+  }
   const alignBtn = document.getElementById("ai-align-btn") as HTMLButtonElement | null;
   if (alignBtn) {
-    alignBtn.disabled = state.aiBusy || !state.image;
-    alignBtn.textContent = state.aiBusy ? "Aligning face…" : "Auto-Align Face (AI)";
+    alignBtn.disabled = busyAny || !state.image;
+    alignBtn.textContent = state.aiBusy ? "Aligning…" : "Align Only";
   }
   const bgBtn = document.getElementById("ai-bg-btn") as HTMLButtonElement | null;
   if (bgBtn) {
-    bgBtn.disabled = state.bgBusy || !state.image;
-    bgBtn.textContent = state.bgBusy
-      ? "Removing BG…"
-      : state.cutoutCanvas
-        ? "Re-run BG (AI)"
-        : "Remove Background (AI)";
+    bgBtn.disabled = busyAny || !state.image;
+    bgBtn.textContent = state.bgBusy ? "Removing BG…" : state.cutoutCanvas ? "Re-run BG" : "BG Only";
   }
 }
 
-function setAiStatus(msg: string, busy = false): void {
+function setStatusText(msg: string): void {
   state.aiStatus = msg;
-  state.aiBusy = busy;
   const el = document.getElementById("ai-status");
   if (el) el.textContent = msg;
-  syncActionButtons();
 }
 
-async function runRemoveBackground(): Promise<void> {
-  if (!state.image || state.bgBusy) return;
-  state.bgBusy = true;
-  const el = document.getElementById("ai-status");
-  if (el) el.textContent = "Loading on-device MediaPipe Portrait Segmenter (first run caches model locally)…";
+async function runAutoAlign(internal = false): Promise<FaceLandmarksSummary | null> {
+  if (!state.image || (!internal && state.aiBusy)) return null;
+  state.aiBusy = true;
+  setStatusText("Loading MediaPipe FaceLandmarker locally (first run caches ~3.6 MB)…");
   syncActionButtons();
 
-  const mask = await segmentPortraitForeground(state.image);
-  state.bgBusy = false;
-  if (!mask) {
-    if (el) el.textContent = "Background removal could not run (offline or blocked CDN). Original photo kept safely.";
-    syncActionButtons();
-    return;
-  }
-  state.portraitMask = mask;
-  state.cutoutCanvas = renderCutoutCanvas(state.image, mask, state.bgFeather);
-  state.bgEnabled = true;
-  if (el) {
-    el.textContent = `Studio background applied locally (${mask.modelName})! Adjust Edge softness or Backdrop below.`;
-  }
-  syncActionButtons();
-  refreshExportsAndPreview();
-}
-
-async function runAutoAlign(): Promise<void> {
-  if (!state.image || state.aiBusy) return;
-  setAiStatus("Loading MediaPipe FaceLandmarker locally (first run downloads ~3.6 MB model)…", true);
   const landmarks = await detectFaceSummary(state.image);
+  state.aiBusy = false;
   if (!landmarks) {
     state.landmarks = null;
-    setAiStatus(
-      "Could not auto-detect face (offline, blocked CDN, or angle too sharp). Drag & zoom manually using the guide oval.",
-      false,
-    );
-    refreshExportsAndPreview();
-    return;
+    if (!internal) {
+      setStatusText(
+        "Could not auto-detect face (offline, blocked CDN, or angle too sharp). Drag & zoom manually.",
+      );
+      refreshAllImmediate();
+    }
+    syncActionButtons();
+    return null;
   }
+
   state.landmarks = landmarks;
   const imgW = state.image.naturalWidth || state.image.width;
   const imgH = state.image.naturalHeight || state.image.height;
   state.crop = computeAutoCropFromLandmarks(landmarks, imgW, imgH, state.spec);
   syncSliders();
-  setAiStatus("Aligned! Fine-tune by dragging or adjusting zoom/rotation if needed.", false);
-  refreshExportsAndPreview();
+  if (!internal) {
+    setStatusText("Face aligned! Fine-tune by dragging or adjusting sliders if needed.");
+    refreshAllImmediate();
+  }
+  syncActionButtons();
+  return landmarks;
+}
+
+async function runRemoveBackground(internal = false): Promise<boolean> {
+  if (!state.image || (!internal && state.bgBusy)) return false;
+  state.bgBusy = true;
+  setStatusText("Running on-device MediaPipe Portrait Segmenter (ROI HD)…");
+  syncActionButtons();
+
+  const mask = await segmentPortraitForeground(state.image, state.landmarks);
+  state.bgBusy = false;
+  if (!mask) {
+    if (!internal) {
+      setStatusText("Background removal could not run (offline or blocked CDN). Original photo kept safely.");
+    }
+    syncActionButtons();
+    return false;
+  }
+
+  state.portraitMask = mask;
+  state.cutoutCanvas = renderCutoutCanvas(
+    state.image,
+    mask,
+    state.bgFeather,
+    getActiveBgColor(),
+  );
+  state.bgEnabled = true;
+  if (!internal) {
+    setStatusText(`Clean studio backdrop applied locally (${mask.modelName})!`);
+    refreshAllImmediate();
+  }
+  syncActionButtons();
+  return true;
+}
+
+async function runOneTapAutoFix(): Promise<void> {
+  if (!state.image || state.autoFixBusy) return;
+  state.autoFixBusy = true;
+  syncActionButtons();
+
+  const landmarks = await runAutoAlign(true);
+  const bgOk = await runRemoveBackground(true);
+
+  state.autoFixBusy = false;
+  if (landmarks && bgOk) {
+    setStatusText("All set! Face aligned & clean studio backdrop applied locally.");
+  } else if (landmarks) {
+    setStatusText("Face aligned! Background removal was unavailable — ensure a plain wall.");
+  } else if (bgOk) {
+    setStatusText("Clean backdrop applied! Drag & zoom to fit the biometric guide oval.");
+  } else {
+    setStatusText("AI models unavailable (offline or blocked CDN). Use manual drag, zoom, and guides.");
+  }
+  syncActionButtons();
+  refreshAllImmediate();
 }
 
 function handleNewImage(img: HTMLImageElement, label: string): void {
@@ -523,11 +658,134 @@ function handleNewImage(img: HTMLImageElement, label: string): void {
   state.bgEnabled = false;
   state.crop = { ...DEFAULT_CROP };
   syncSliders();
-  setAiStatus(
-    `Loaded ${label} (${img.naturalWidth || img.width}×${img.naturalHeight || img.height} px) locally. Tap Auto-Align Face or Remove Background.`,
-    false,
+  setStatusText(
+    `Loaded ${label} (${img.naturalWidth || img.width}×${img.naturalHeight || img.height} px) locally. Tap 1-Tap Auto-Fix (AI) or drag to frame.`,
   );
-  refreshExportsAndPreview();
+  syncActionButtons();
+  refreshAllImmediate();
+}
+
+/* ---------- Live Camera Capture Modal ---------- */
+function stopCameraStream(): void {
+  if (countdownHandle !== null) {
+    window.clearInterval(countdownHandle);
+    countdownHandle = null;
+  }
+  if (activeStream) {
+    activeStream.getTracks().forEach((t) => t.stop());
+    activeStream = null;
+  }
+  const video = document.getElementById("camera-video") as HTMLVideoElement | null;
+  if (video) {
+    video.srcObject = null;
+  }
+}
+
+function closeCameraModal(): void {
+  stopCameraStream();
+  state.cameraOpen = false;
+  const modal = document.getElementById("camera-modal");
+  if (modal) modal.hidden = true;
+}
+
+function drawCameraGuideOverlay(): void {
+  const guide = document.getElementById("camera-guide-canvas") as HTMLCanvasElement | null;
+  if (!guide) return;
+  const spec = state.spec;
+  const aspect = spec.digitalHeightPx / spec.digitalWidthPx;
+  const w = 360;
+  const h = Math.round(w * aspect);
+  guide.width = w;
+  guide.height = h;
+  const ctx = guide.getContext("2d")!;
+  ctx.clearRect(0, 0, w, h);
+  drawBiometricOverlay(ctx, w, h, spec);
+}
+
+async function startCameraStream(): Promise<void> {
+  stopCameraStream();
+  const statusEl = document.getElementById("camera-status");
+  const video = document.getElementById("camera-video") as HTMLVideoElement | null;
+  if (!video) return;
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    if (statusEl) {
+      statusEl.textContent = "Live camera is not supported in this browser. Close and use Upload Photo.";
+    }
+    return;
+  }
+
+  try {
+    if (statusEl) statusEl.textContent = "Opening camera locally (zero upload)…";
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: state.cameraFacing },
+        width: { ideal: 1920 },
+        height: { ideal: 1440 },
+      },
+      audio: false,
+    });
+    activeStream = stream;
+    video.srcObject = stream;
+    video.classList.toggle("mirrored", state.cameraFacing === "user");
+    await video.play();
+    drawCameraGuideOverlay();
+    if (statusEl) statusEl.textContent = "Center your face inside the oval, look straight ahead, and tap Capture.";
+  } catch {
+    if (statusEl) {
+      statusEl.textContent = "Camera permission denied or unavailable. Close and use Upload Photo instead.";
+    }
+  }
+}
+
+function captureCameraFrame(): void {
+  const video = document.getElementById("camera-video") as HTMLVideoElement | null;
+  if (!video || !(video.videoWidth > 0) || !(video.videoHeight > 0)) return;
+
+  const snap = document.createElement("canvas");
+  snap.width = video.videoWidth;
+  snap.height = video.videoHeight;
+  const ctx = snap.getContext("2d")!;
+  if (state.cameraFacing === "user") {
+    ctx.translate(snap.width, 0);
+    ctx.scale(-1, 1);
+  }
+  ctx.drawImage(video, 0, 0, snap.width, snap.height);
+
+  const img = new Image();
+  img.onload = () => {
+    closeCameraModal();
+    handleNewImage(img, "Camera Capture");
+  };
+  img.src = snap.toDataURL("image/jpeg", 0.95);
+}
+
+function triggerCameraShutter(): void {
+  if (countdownHandle !== null) return;
+  const statusEl = document.getElementById("camera-status");
+  if (state.cameraTimerSec === 0) {
+    captureCameraFrame();
+    return;
+  }
+  let left = state.cameraTimerSec;
+  if (statusEl) statusEl.textContent = `Hold still… capturing in ${left}`;
+  countdownHandle = window.setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      window.clearInterval(countdownHandle!);
+      countdownHandle = null;
+      captureCameraFrame();
+    } else if (statusEl) {
+      statusEl.textContent = `Hold still… capturing in ${left}`;
+    }
+  }, 1000);
+}
+
+function openCameraModal(): void {
+  state.cameraOpen = true;
+  const modal = document.getElementById("camera-modal");
+  if (modal) modal.hidden = false;
+  void startCameraStream();
 }
 
 function renderShell(root: HTMLElement): void {
@@ -552,20 +810,25 @@ function renderShell(root: HTMLElement): void {
       <section class="hero">
         <h1 id="page-heading">${esc(state.spec.flag)} ${esc(state.spec.documentName)} Formatter</h1>
         <p class="hero-sub">
-          Crop, auto-align, check biometric ratios, and export a <strong>${esc(state.spec.sizeLabel)}</strong> digital JPEG plus a <strong>300-DPI 4×6" print sheet</strong> — your face photo never leaves your browser.
+          Take a guided live photo or upload a selfie — auto-align, clean the background, and export a <strong>300-DPI ${esc(state.spec.sizeLabel)}</strong> JPEG + <strong>4×6" print sheet</strong> locally.
         </p>
       </section>
 
       <section class="studio-grid">
         <div class="panel studio-left">
           <div class="upload-bar">
-            <label class="btn btn-primary file-btn">
-              Upload / Take Photo
+            <button type="button" class="btn btn-primary" id="open-camera-btn">Take Photo (Camera)</button>
+            <label class="btn file-btn">
+              Upload Photo
               <input id="file-input" type="file" accept="image/*" hidden />
             </label>
-            <button type="button" class="btn" id="sample-btn">Try Sample Portrait</button>
-            <button type="button" class="btn btn-teal" id="ai-align-btn" disabled>Auto-Align Face (AI)</button>
-            <button type="button" class="btn btn-bg" id="ai-bg-btn" disabled>Remove Background (AI)</button>
+            <button type="button" class="btn btn-quiet-pill" id="sample-btn">Try Sample</button>
+          </div>
+
+          <div class="ai-bar">
+            <button type="button" class="btn btn-teal btn-autofix" id="auto-fix-btn" disabled>1-Tap Auto-Fix (AI)</button>
+            <button type="button" class="btn btn-quiet" id="ai-align-btn" disabled>Align Only</button>
+            <button type="button" class="btn btn-quiet" id="ai-bg-btn" disabled>BG Only</button>
           </div>
 
           <p id="ai-status" class="ai-status">${esc(state.aiStatus)}</p>
@@ -610,8 +873,28 @@ function renderShell(root: HTMLElement): void {
       <section id="spec-details" class="details-section"></section>
     </main>
 
+    <!-- Live Camera Viewfinder Modal -->
+    <div id="camera-modal" class="camera-modal" hidden role="dialog" aria-modal="true" aria-label="Live camera viewfinder">
+      <div class="camera-card">
+        <div class="camera-head">
+          <strong>Live Biometric Camera</strong>
+          <button type="button" id="camera-close-btn" class="camera-close-btn" aria-label="Close camera">×</button>
+        </div>
+        <div class="camera-stage">
+          <video id="camera-video" class="camera-video" playsinline muted></video>
+          <canvas id="camera-guide-canvas" class="camera-guide-canvas"></canvas>
+        </div>
+        <p id="camera-status" class="camera-status">Opening camera…</p>
+        <div class="camera-actions">
+          <button type="button" class="btn btn-quiet" id="camera-flip-btn">Flip</button>
+          <button type="button" class="btn btn-quiet" id="camera-timer-btn">Timer: Off</button>
+          <button type="button" class="btn btn-primary" id="camera-capture-btn">Capture Photo</button>
+        </div>
+      </div>
+    </div>
+
     <footer class="container footer">
-      <strong>VisaSpec</strong> — Privacy-first passport &amp; visa photo formatter. All image processing (crop, MediaPipe FaceLandmarker alignment, and portrait background removal) executes locally inside your browser. Double-check current embassy rules before submitting official applications.
+      <strong>VisaSpec</strong> — Privacy-first passport &amp; visa photo formatter. All capture, alignment, background removal, and 300-DPI JFIF encoding run 100% locally inside your browser. Double-check current embassy rules before submitting official applications.
     </footer>
   `;
 
@@ -639,7 +922,27 @@ function renderShell(root: HTMLElement): void {
       window.history.replaceState(null, "", url.toString());
     }
     renderSpecDetails();
-    refreshExportsAndPreview();
+    refreshAllImmediate();
+  });
+
+  // Camera modal buttons
+  root.querySelector("#open-camera-btn")?.addEventListener("click", openCameraModal);
+  root.querySelector("#camera-close-btn")?.addEventListener("click", closeCameraModal);
+  root.querySelector("#camera-capture-btn")?.addEventListener("click", triggerCameraShutter);
+  root.querySelector("#camera-flip-btn")?.addEventListener("click", () => {
+    state.cameraFacing = state.cameraFacing === "user" ? "environment" : "user";
+    void startCameraStream();
+  });
+  root.querySelector("#camera-timer-btn")?.addEventListener("click", (ev) => {
+    state.cameraTimerSec = state.cameraTimerSec === 0 ? 3 : 0;
+    (ev.currentTarget as HTMLButtonElement).textContent =
+      state.cameraTimerSec === 0 ? "Timer: Off" : "Timer: 3s";
+  });
+
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.cameraOpen) {
+      closeCameraModal();
+    }
   });
 
   // File upload
@@ -654,7 +957,7 @@ function renderShell(root: HTMLElement): void {
     };
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      setAiStatus("Could not read that image file. Try a JPEG or PNG.", false);
+      setStatusText("Could not read that image file. Try a JPEG or PNG.");
     };
     img.src = objectUrl;
   });
@@ -662,41 +965,46 @@ function renderShell(root: HTMLElement): void {
   // Sample portrait
   root.querySelector("#sample-btn")?.addEventListener("click", async () => {
     const sample = await createSamplePortraitImage();
-    handleNewImage(sample, "Sample Studio Portrait");
+    handleNewImage(sample, "Sample Studio Portrait (use a real selfie to test AI accuracy)");
   });
 
-  // MediaPipe Auto-Align & Background Removal
+  // AI buttons
+  root.querySelector("#auto-fix-btn")?.addEventListener("click", () => {
+    void runOneTapAutoFix();
+  });
   root.querySelector("#ai-align-btn")?.addEventListener("click", () => {
-    void runAutoAlign();
+    void runAutoAlign(false);
   });
   root.querySelector("#ai-bg-btn")?.addEventListener("click", () => {
-    void runRemoveBackground();
+    void runRemoveBackground(false);
   });
 
-  // Sliders
+  // 60 FPS sliders with debounced export rebuild
   root.querySelector<HTMLInputElement>("#zoom-slider")?.addEventListener("input", (ev) => {
     state.crop.zoom = Number((ev.target as HTMLInputElement).value);
     syncSliders();
-    refreshExportsAndPreview();
+    renderPreviewOnly();
+    scheduleExportRebuild(240);
   });
   root.querySelector<HTMLInputElement>("#rot-slider")?.addEventListener("input", (ev) => {
     state.crop.rotationDeg = Number((ev.target as HTMLInputElement).value);
     syncSliders();
-    refreshExportsAndPreview();
+    renderPreviewOnly();
+    scheduleExportRebuild(240);
   });
 
   // Guides & Reset
   root.querySelector<HTMLInputElement>("#guides-toggle")?.addEventListener("change", (ev) => {
     state.showGuides = (ev.target as HTMLInputElement).checked;
-    refreshExportsAndPreview();
+    renderPreviewOnly();
   });
   root.querySelector("#reset-crop-btn")?.addEventListener("click", () => {
     state.crop = { ...DEFAULT_CROP };
     syncSliders();
-    refreshExportsAndPreview();
+    refreshAllImmediate();
   });
 
-  // Pointer drag-to-pan (touch + mouse)
+  // 60 FPS pointer drag-to-pan (touch + mouse) with debounced export rebuild
   const canvas = root.querySelector<HTMLCanvasElement>("#preview-canvas")!;
   let dragging = false;
   let lastX = 0;
@@ -718,10 +1026,13 @@ function renderShell(root: HTMLElement): void {
     lastY = ev.clientY;
     state.crop.offsetX = Math.max(-1.2, Math.min(1.2, state.crop.offsetX + dx / Math.max(1, rect.width)));
     state.crop.offsetY = Math.max(-1.2, Math.min(1.2, state.crop.offsetY + dy / Math.max(1, rect.height)));
-    refreshExportsAndPreview();
+    renderPreviewOnly();
+    scheduleExportRebuild(240);
   });
   const endDrag = () => {
+    if (!dragging) return;
     dragging = false;
+    scheduleExportRebuild(100);
   };
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
@@ -732,7 +1043,7 @@ function bootstrap(): void {
   if (!root) throw new Error("Missing #app container.");
   renderShell(root);
   renderSpecDetails();
-  refreshExportsAndPreview();
+  refreshAllImmediate();
 }
 
 bootstrap();

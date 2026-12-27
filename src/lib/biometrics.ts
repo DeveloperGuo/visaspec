@@ -38,12 +38,15 @@ export interface PrintTile {
   rotated: boolean;
 }
 
+export type PrintPackMode = "safe_bleed" | "max_pack";
+
 export interface PrintSheetLayout {
   sheetWidthPx: number;
   sheetHeightPx: number;
   dpi: number;
   count: number;
   rotated: boolean;
+  packMode: PrintPackMode;
   tiles: PrintTile[];
 }
 
@@ -314,6 +317,7 @@ export function computePrintSheetLayout(
   sheetWidthIn = 6,
   sheetHeightIn = 4,
   dpi = 300,
+  packMode: PrintPackMode = "safe_bleed",
 ): PrintSheetLayout {
   const sheetWidthPx = Math.round(sheetWidthIn * dpi);
   const sheetHeightPx = Math.round(sheetHeightIn * dpi);
@@ -329,10 +333,18 @@ export function computePrintSheetLayout(
     return rotated.length > upright.length ? rotated : upright;
   };
 
-  // Prefer comfortable margins/gaps only if they don't sacrifice photo count on 4x6".
-  const spacious = tryBest(24, 16);
-  const tight = tryBest(0, 0);
-  const best = spacious.length >= tight.length && spacious.length > 0 ? spacious : tight;
+  let best: PrintTile[];
+  if (packMode === "safe_bleed") {
+    // Enforce >= 60px (0.2 in) safe margin against CVS/Walgreens/Costco borderless overscan.
+    best = tryBest(60, 24);
+    if (best.length === 0) {
+      best = tryBest(24, 16);
+    }
+  } else {
+    const spacious = tryBest(24, 16);
+    const tight = tryBest(0, 0);
+    best = spacious.length >= tight.length && spacious.length > 0 ? spacious : tight;
+  }
 
   return {
     sheetWidthPx,
@@ -340,6 +352,7 @@ export function computePrintSheetLayout(
     dpi,
     count: best.length,
     rotated: best.length > 0 ? best[0].rotated : false,
+    packMode,
     tiles: best,
   };
 }

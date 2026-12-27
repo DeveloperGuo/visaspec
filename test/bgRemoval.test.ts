@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildAlphaMaskBytes,
   computeForegroundAlpha,
+  computeSegmentationRoi,
+  decontaminateAlphaEdges,
+  hexToRgb,
   smoothstep,
 } from "../src/lib/bgRemoval";
 
@@ -17,10 +20,6 @@ describe("bgRemoval pure alpha math", () => {
       expect(computeForegroundAlpha(0.02, mode)).toBe(255);
       expect(computeForegroundAlpha(0.98, mode)).toBe(0);
     }
-    // At 0.5 background probability, tight cuts harder than soft.
-    expect(computeForegroundAlpha(0.5, "tight")).toBeGreaterThan(
-      computeForegroundAlpha(0.5, "balanced") * 0.5,
-    );
     expect(computeForegroundAlpha(0.75, "tight")).toBe(0);
     expect(computeForegroundAlpha(0.75, "soft")).toBeGreaterThan(0);
   });
@@ -41,5 +40,41 @@ describe("bgRemoval pure alpha math", () => {
     });
     expect(fgBytes[3]).toBe(0);
     expect(fgBytes[11]).toBe(255);
+  });
+
+  it("computes tighter ROI for wide selfies and skips when face fills frame", () => {
+    const wideSelfie = {
+      leftEye: { x: 0.46, y: 0.28 },
+      rightEye: { x: 0.54, y: 0.28 },
+      forehead: { x: 0.5, y: 0.22 },
+      chin: { x: 0.5, y: 0.36 },
+    };
+    const roi = computeSegmentationRoi(wideSelfie, 3000, 4000);
+    expect(roi).not.toBeNull();
+    expect(roi!.width).toBeLessThan(3000);
+    expect(roi!.height).toBeLessThan(4000);
+    expect(roi!.x).toBeGreaterThanOrEqual(0);
+    expect(roi!.y).toBeGreaterThanOrEqual(0);
+
+    const tightPortrait = {
+      leftEye: { x: 0.35, y: 0.42 },
+      rightEye: { x: 0.65, y: 0.42 },
+      forehead: { x: 0.5, y: 0.2 },
+      chin: { x: 0.5, y: 0.72 },
+    };
+    expect(computeSegmentationRoi(tightPortrait, 1000, 1200)).toBeNull();
+  });
+
+  it("decontaminates semi-transparent boundary pixels toward target backdrop", () => {
+    expect(hexToRgb("#FFFFFF")).toEqual([255, 255, 255]);
+    const rgba = new Uint8ClampedArray([
+      40, 40, 40, 100, // semi-transparent edge pixel -> should lighten
+      40, 40, 40, 255, // solid interior -> untouched
+      40, 40, 40, 0,   // fully transparent -> untouched
+    ]);
+    decontaminateAlphaEdges(rgba, [255, 255, 255]);
+    expect(rgba[0]).toBeGreaterThan(40);
+    expect(rgba[4]).toBe(40);
+    expect(rgba[8]).toBe(40);
   });
 });

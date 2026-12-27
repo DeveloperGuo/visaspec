@@ -15,21 +15,32 @@ describe("biometric geometry math", () => {
     expect(mmToPixels(45, 300)).toBe(531);
   });
 
-  it("packs optimal photo counts onto a 4x6 inch sheet at 300 DPI", () => {
-    const us = computePrintSheetLayout(SPEC_BY_ID.get("us-passport")!);
-    expect(us.sheetWidthPx).toBe(1800);
-    expect(us.sheetHeightPx).toBe(1200);
-    expect(us.count).toBe(6);
+  it("packs optimal photo counts in both safe_bleed and max_pack modes", () => {
+    const usSafe = computePrintSheetLayout(SPEC_BY_ID.get("us-passport")!, 6, 4, 300, "safe_bleed");
+    expect(usSafe.count).toBe(2);
+    for (const tile of usSafe.tiles) {
+      expect(tile.x).toBeGreaterThanOrEqual(60);
+      expect(tile.y).toBeGreaterThanOrEqual(60);
+      expect(tile.x + tile.width).toBeLessThanOrEqual(1740);
+      expect(tile.y + tile.height).toBeLessThanOrEqual(1140);
+    }
 
-    const jpVisa = computePrintSheetLayout(SPEC_BY_ID.get("japan-visa")!);
-    expect(jpVisa.count).toBe(6);
+    const usMax = computePrintSheetLayout(SPEC_BY_ID.get("us-passport")!, 6, 4, 300, "max_pack");
+    expect(usMax.sheetWidthPx).toBe(1800);
+    expect(usMax.sheetHeightPx).toBe(1200);
+    expect(usMax.count).toBe(6);
 
-    const jp35 = computePrintSheetLayout(SPEC_BY_ID.get("japan-passport")!);
-    expect(jp35.count).toBe(8);
+    const jpVisaMax = computePrintSheetLayout(SPEC_BY_ID.get("japan-visa")!, 6, 4, 300, "max_pack");
+    expect(jpVisaMax.count).toBe(6);
 
-    const canada = computePrintSheetLayout(SPEC_BY_ID.get("canada-passport")!);
-    expect(canada.count).toBe(4);
-    expect(canada.rotated).toBe(true);
+    const jp35Safe = computePrintSheetLayout(SPEC_BY_ID.get("japan-passport")!, 6, 4, 300, "safe_bleed");
+    expect(jp35Safe.count).toBeGreaterThanOrEqual(4);
+    const jp35Max = computePrintSheetLayout(SPEC_BY_ID.get("japan-passport")!, 6, 4, 300, "max_pack");
+    expect(jp35Max.count).toBe(8);
+
+    const canadaMax = computePrintSheetLayout(SPEC_BY_ID.get("canada-passport")!, 6, 4, 300, "max_pack");
+    expect(canadaMax.count).toBe(4);
+    expect(canadaMax.rotated).toBe(true);
   });
 
   it("computes auto-crop rotation, zoom, and offsets from facial landmarks", () => {

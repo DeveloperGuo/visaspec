@@ -1,4 +1,5 @@
 import type { FaceLandmarksSummary } from "./biometrics";
+import { getModelUrl, loadVisionFileset } from "./visionRuntime";
 
 export type BgFeatherMode = "tight" | "balanced" | "soft";
 
@@ -16,6 +17,11 @@ export interface PortraitMask {
   isBackgroundMask: boolean;
   modelName: string;
   roi: RoiRect | null;
+}
+
+export interface SegmentResult {
+  mask: PortraitMask | null;
+  error?: string;
 }
 
 const FEATHER_THRESHOLDS: Record<BgFeatherMode, [number, number]> = {
@@ -156,46 +162,42 @@ let segmenterPromise: Promise<{ instance: SegmenterInstance; modelName: string }
 async function createSegmenter(
   modelUrl: string,
   modelName: string,
+  delegate: "GPU" | "CPU",
 ): Promise<{ instance: SegmenterInstance; modelName: string }> {
-  const visionModule = await import("@mediapipe/tasks-vision");
-  const { FilesetResolver, ImageSegmenter } = visionModule;
-  const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm",
-  );
-  try {
-    const instance = await ImageSegmenter.createFromOptions(vision, {
-      baseOptions: { modelAssetPath: modelUrl, delegate: "GPU" },
-      runningMode: "IMAGE",
-      outputConfidenceMasks: true,
-      outputCategoryMask: false,
-    });
-    return { instance: instance as unknown as SegmenterInstance, modelName };
-  } catch {
-    const instance = await ImageSegmenter.createFromOptions(vision, {
-      baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
-      runningMode: "IMAGE",
-      outputConfidenceMasks: true,
-      outputCategoryMask: false,
-    });
-    return { instance: instance as unknown as SegmenterInstance, modelName };
-  }
+  const { ImageSegmenter } = await import("@mediapipe/tasks-vision");
+  const vision = await loadVisionFileset();
+  const instance = await ImageSegmenter.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: modelUrl, delegate },
+    runningMode: "IMAGE",
+    outputConfidenceMasks: true,
+    outputCategoryMask: false,
+  });
+  return { instance: instance as unknown as SegmenterInstance, modelName };
 }
 
 async function getSegmenter(): Promise<{ instance: SegmenterInstance; modelName: string }> {
   if (!segmenterPromise) {
     segmenterPromise = (async () => {
-      try {
-        return await createSegmenter(
-          "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite",
-          "MediaPipe Selfie Multiclass",
-        );
-      } catch {
-        return await createSegmenter(
-          "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite",
-          "MediaPipe Selfie Segmenter",
-        );
+      // Load models same-origin from /models/ because GCS omits CORS headers on image_segmenter/*.tflite.
+      const models: ReadonlyArray<{ url: string; name: string }> = [
+        { url: getModelUrl("selfie_multiclass_256x256.tflite"), name: "MediaPipe Selfie Multiclass" },
+        { url: getModelUrl("selfie_segmenter.tflite"), name: "MediaPipe Selfie Segmenter" },
+      ];
+      let lastErr: unknown = null;
+      for (const m of models) {
+        for (const delegate of ["GPU", "CPU"] as const) {
+          try {
+            return await createSegmenter(m.url, m.name, delegate);
+          } catch (err) {
+            lastErr = err;
+          }
+        }
       }
-    })();
+      throw lastErr instanceof Error ? lastErr : new Error("Could not initialize ImageSegmenter.");
+    })().catch((err) => {
+      segmenterPromise = null;
+      throw err;
+    });
   }
   return segmenterPromise;
 }
@@ -203,7 +205,7 @@ async function getSegmenter(): Promise<{ instance: SegmenterInstance; modelName:
 export async function segmentPortraitForeground(
   image: HTMLImageElement | HTMLCanvasElement,
   landmarks?: FaceLandmarksSummary | null,
-): Promise<PortraitMask | null> {
+): Promise<SegmentResult> {
   try {
     const { instance, modelName } = await getSegmenter();
     const imgW = image instanceof HTMLImageElement ? image.naturalWidth || image.width : image.width;
@@ -222,7 +224,9 @@ export async function segmentPortraitForeground(
 
     const result = instance.segment(inputTarget);
     const masks = result.confidenceMasks ?? [];
-    if (masks.length === 0) return null;
+    if (masks.length === 0) {
+      return { mask: null, error: "empty_mask" };
+    }
 
     try {
       const labels = instance.getLabels?.() ?? [];
@@ -233,12 +237,14 @@ export async function segmentPortraitForeground(
       const mask = masks[chosenIdx];
       const raw = mask.getAsFloat32Array();
       return {
-        probs: new Float32Array(raw),
-        width: mask.width,
-        height: mask.height,
-        isBackgroundMask,
-        modelName: roi ? `${modelName} (ROI HD)` : modelName,
-        roi,
+        mask: {
+          probs: new Float32Array(raw),
+          width: mask.width,
+          height: mask.height,
+          isBackgroundMask,
+          modelName: roi ? `${modelName} (ROI HD)` : modelName,
+          roi,
+        },
       };
     } finally {
       for (const m of masks) {
@@ -249,8 +255,11 @@ export async function segmentPortraitForeground(
         }
       }
     }
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      mask: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 

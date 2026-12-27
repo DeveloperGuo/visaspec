@@ -563,69 +563,75 @@ function setStatusText(msg: string): void {
   if (el) el.textContent = msg;
 }
 
-async function runAutoAlign(internal = false): Promise<FaceLandmarksSummary | null> {
-  if (!state.image || (!internal && state.aiBusy)) return null;
+async function runAutoAlign(internal = false): Promise<{ landmarks: FaceLandmarksSummary | null; error?: string }> {
+  if (!state.image || (!internal && state.aiBusy)) return { landmarks: null };
   state.aiBusy = true;
   setStatusText("Loading MediaPipe FaceLandmarker locally (first run caches ~3.6 MB)…");
   syncActionButtons();
 
-  const landmarks = await detectFaceSummary(state.image);
+  const res = await detectFaceSummary(state.image);
   state.aiBusy = false;
-  if (!landmarks) {
+  if (!res.landmarks) {
     state.landmarks = null;
     if (!internal) {
       setStatusText(
-        "Could not auto-detect face (offline, blocked CDN, or angle too sharp). Drag & zoom manually.",
+        res.error === "no_face"
+          ? "No face detected — try a clearer, well-lit front-facing photo (or drag manually)."
+          : `Face align error: ${res.error ?? "unknown error"} — use manual drag & zoom.`,
       );
       refreshAllImmediate();
     }
     syncActionButtons();
-    return null;
+    return res;
   }
 
-  state.landmarks = landmarks;
+  state.landmarks = res.landmarks;
   const imgW = state.image.naturalWidth || state.image.width;
   const imgH = state.image.naturalHeight || state.image.height;
-  state.crop = computeAutoCropFromLandmarks(landmarks, imgW, imgH, state.spec);
+  state.crop = computeAutoCropFromLandmarks(res.landmarks, imgW, imgH, state.spec);
   syncSliders();
   if (!internal) {
     setStatusText("Face aligned! Fine-tune by dragging or adjusting sliders if needed.");
     refreshAllImmediate();
   }
   syncActionButtons();
-  return landmarks;
+  return res;
 }
 
-async function runRemoveBackground(internal = false): Promise<boolean> {
-  if (!state.image || (!internal && state.bgBusy)) return false;
+async function runRemoveBackground(internal = false): Promise<{ ok: boolean; error?: string }> {
+  if (!state.image || (!internal && state.bgBusy)) return { ok: false };
   state.bgBusy = true;
-  setStatusText("Running on-device MediaPipe Portrait Segmenter (ROI HD)…");
+  setStatusText("Running on-device MediaPipe Portrait Segmenter (first run caches model)…");
   syncActionButtons();
 
-  const mask = await segmentPortraitForeground(state.image, state.landmarks);
+  const res = await segmentPortraitForeground(state.image, state.landmarks);
   state.bgBusy = false;
-  if (!mask) {
+  if (!res.mask) {
     if (!internal) {
-      setStatusText("Background removal could not run (offline or blocked CDN). Original photo kept safely.");
+      setStatusText(
+        res.error === "empty_mask"
+          ? "No portrait detected for background removal. Original photo kept safely."
+          : `Background removal error: ${res.error ?? "unknown error"} — original photo kept safely.`,
+      );
     }
     syncActionButtons();
-    return false;
+    return { ok: false, error: res.error };
   }
 
-  state.portraitMask = mask;
+  state.portraitMask = res.mask;
   state.cutoutCanvas = renderCutoutCanvas(
     state.image,
-    mask,
+    res.mask,
     state.bgFeather,
     getActiveBgColor(),
   );
   state.bgEnabled = true;
   if (!internal) {
-    setStatusText(`Clean studio backdrop applied locally (${mask.modelName})!`);
+    setStatusText(`Clean studio backdrop applied locally (${res.mask.modelName})!`);
     refreshAllImmediate();
   }
   syncActionButtons();
-  return true;
+  return { ok: true };
 }
 
 async function runOneTapAutoFix(): Promise<void> {
@@ -633,18 +639,27 @@ async function runOneTapAutoFix(): Promise<void> {
   state.autoFixBusy = true;
   syncActionButtons();
 
-  const landmarks = await runAutoAlign(true);
-  const bgOk = await runRemoveBackground(true);
+  const alignRes = await runAutoAlign(true);
+  const bgRes = await runRemoveBackground(true);
 
   state.autoFixBusy = false;
-  if (landmarks && bgOk) {
+  if (alignRes.landmarks && bgRes.ok) {
     setStatusText("All set! Face aligned & clean studio backdrop applied locally.");
-  } else if (landmarks) {
-    setStatusText("Face aligned! Background removal was unavailable — ensure a plain wall.");
-  } else if (bgOk) {
-    setStatusText("Clean backdrop applied! Drag & zoom to fit the biometric guide oval.");
+  } else if (alignRes.landmarks) {
+    setStatusText(
+      `Face aligned! Background removal skipped (${bgRes.error ?? "unavailable"}) — ensure a plain wall.`,
+    );
+  } else if (bgRes.ok) {
+    setStatusText(
+      alignRes.error === "no_face"
+        ? "Clean backdrop applied! No face landmarks found — drag & zoom into the oval."
+        : "Clean backdrop applied! Drag & zoom to fit the biometric guide oval.",
+    );
+  } else if (alignRes.error === "no_face") {
+    setStatusText("No face detected — try a clearer front-facing photo (or drag manually).");
   } else {
-    setStatusText("AI models unavailable (offline or blocked CDN). Use manual drag, zoom, and guides.");
+    const detail = alignRes.error || bgRes.error || "unknown error";
+    setStatusText(`AI model error: ${detail} — use manual drag, zoom, and guides.`);
   }
   syncActionButtons();
   refreshAllImmediate();

@@ -1,49 +1,63 @@
+import { FaceLandmarker } from "@mediapipe/tasks-vision";
 import type { FaceLandmarksSummary } from "./biometrics";
+import { getModelUrl, loadVisionFileset } from "./visionRuntime";
 
-interface MediaPipeLandmarkerLike {
-  detect(image: HTMLImageElement | HTMLCanvasElement): {
-    faceLandmarks?: Array<Array<{ x: number; y: number }>>;
-  };
+export interface FaceDetectResult {
+  landmarks: FaceLandmarksSummary | null;
+  error?: string;
 }
 
-let landmarkerPromise: Promise<MediaPipeLandmarkerLike> | null = null;
+const REMOTE_FACE_MODEL_URL =
+  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
-async function getFaceLandmarker(): Promise<MediaPipeLandmarkerLike> {
+let landmarkerPromise: Promise<FaceLandmarker> | null = null;
+
+async function createWithDelegate(
+  modelAssetPath: string,
+  delegate: "GPU" | "CPU",
+): Promise<FaceLandmarker> {
+  const vision = await loadVisionFileset();
+  return FaceLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath, delegate },
+    runningMode: "IMAGE",
+    numFaces: 1,
+  });
+}
+
+async function getFaceLandmarker(): Promise<FaceLandmarker> {
   if (!landmarkerPromise) {
     landmarkerPromise = (async () => {
-      const visionModule = await import("@mediapipe/tasks-vision");
-      const { FilesetResolver, FaceLandmarker } = visionModule;
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm",
-      );
-      const modelAssetPath =
-        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
-      try {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: { modelAssetPath, delegate: "GPU" },
-          runningMode: "IMAGE",
-          numFaces: 1,
-        });
-      } catch {
-        return await FaceLandmarker.createFromOptions(vision, {
-          baseOptions: { modelAssetPath, delegate: "CPU" },
-          runningMode: "IMAGE",
-          numFaces: 1,
-        });
+      const localUrl = getModelUrl("face_landmarker.task");
+      const candidates = [localUrl, REMOTE_FACE_MODEL_URL];
+      let lastErr: unknown = null;
+      for (const url of candidates) {
+        for (const delegate of ["GPU", "CPU"] as const) {
+          try {
+            return await createWithDelegate(url, delegate);
+          } catch (err) {
+            lastErr = err;
+          }
+        }
       }
-    })();
+      throw lastErr instanceof Error ? lastErr : new Error("Could not initialize FaceLandmarker.");
+    })().catch((err) => {
+      landmarkerPromise = null;
+      throw err;
+    });
   }
   return landmarkerPromise;
 }
 
 export async function detectFaceSummary(
   image: HTMLImageElement | HTMLCanvasElement,
-): Promise<FaceLandmarksSummary | null> {
+): Promise<FaceDetectResult> {
   try {
     const detector = await getFaceLandmarker();
     const result = detector.detect(image);
     const pts = result.faceLandmarks?.[0];
-    if (!pts || pts.length < 400) return null;
+    if (!pts || pts.length < 400) {
+      return { landmarks: null, error: "no_face" };
+    }
 
     // Canonical MediaPipe FaceMesh indices:
     // Left eye outer/inner: 33 / 133, Right eye inner/outer: 362 / 263, Forehead: 10, Chin: 152
@@ -58,8 +72,11 @@ export async function detectFaceSummary(
     const forehead = { x: pts[10].x, y: pts[10].y };
     const chin = { x: pts[152].x, y: pts[152].y };
 
-    return { leftEye, rightEye, forehead, chin };
-  } catch {
-    return null;
+    return { landmarks: { leftEye, rightEye, forehead, chin } };
+  } catch (err) {
+    return {
+      landmarks: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

@@ -5,6 +5,7 @@ import {
   computeAutoCropFromLandmarks,
   computePrintSheetLayout,
   evaluateCompliance,
+  isLowerFrameCovered,
   mmToPixels,
 } from "../src/lib/biometrics";
 
@@ -112,5 +113,43 @@ describe("biometric geometry math", () => {
       estimatedKb: 25,
     });
     expect(under.find((c) => c.id === "filesize")?.status).toBe("warn");
+  });
+
+  it("detects exposed bottom/side photo edges and nudges auto-crop zoom to stay flush", () => {
+    const spec = SPEC_BY_ID.get("us-passport")!;
+    expect(
+      isLowerFrameCovered({ zoom: 0.86, offsetX: 0, offsetY: -0.05, rotationDeg: 0 }, 864, 1152, 600, 600),
+    ).toBe(false);
+    expect(
+      isLowerFrameCovered({ zoom: 1.05, offsetX: 0, offsetY: 0, rotationDeg: 0 }, 864, 1152, 600, 600),
+    ).toBe(true);
+
+    // Normal ~6-deg tilted portrait with room around shoulders auto-nudges zoom so edges stay flush
+    const normalLandmarks = {
+      leftEye: { x: 0.43, y: 0.415 },
+      rightEye: { x: 0.57, y: 0.4 },
+      forehead: { x: 0.5, y: 0.31 },
+      chin: { x: 0.5, y: 0.59 },
+    };
+    const normalCrop = computeAutoCropFromLandmarks(normalLandmarks, 864, 1152, spec);
+    expect(isLowerFrameCovered(normalCrop, 864, 1152, spec.digitalWidthPx, spec.digitalHeightPx)).toBe(true);
+
+    // Extremely close-up tilted portrait caps zoom within official headMaxPct and warns on edge-margin
+    const tightLandmarks = {
+      leftEye: { x: 0.42, y: 0.43 },
+      rightEye: { x: 0.58, y: 0.4 },
+      forehead: { x: 0.5, y: 0.27 },
+      chin: { x: 0.5, y: 0.65 },
+    };
+    const tightCrop = computeAutoCropFromLandmarks(tightLandmarks, 864, 1152, spec);
+    const checks = evaluateCompliance({
+      crop: tightCrop,
+      imgW: 864,
+      imgH: 1152,
+      spec,
+      landmarks: tightLandmarks,
+    });
+    expect(checks.find((c) => c.id === "head-ratio")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "edge-margin")?.status).toBe("warn");
   });
 });

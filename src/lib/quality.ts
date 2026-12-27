@@ -12,10 +12,10 @@ export function analyzePortraitQuality(
   width: number,
   height: number,
 ): PhotoQualityMetrics {
-  const x0 = Math.max(1, Math.floor(width * 0.25));
-  const x1 = Math.min(width - 2, Math.ceil(width * 0.75));
-  const y0 = Math.max(1, Math.floor(height * 0.18));
-  const y1 = Math.min(height - 2, Math.ceil(height * 0.72));
+  const x0 = Math.max(1, Math.floor(width * 0.3));
+  const x1 = Math.min(width - 2, Math.ceil(width * 0.7));
+  const y0 = Math.max(1, Math.floor(height * 0.22));
+  const y1 = Math.min(height - 2, Math.ceil(height * 0.68));
   const midX = (x0 + x1) / 2;
 
   const lumaAt = (px: number, py: number): number => {
@@ -30,21 +30,33 @@ export function analyzePortraitQuality(
   let rightSum = 0;
   let rightCount = 0;
 
+  // Fallback accumulators in case the entire image is solid near-white.
+  let allLumSum = 0;
+  let allLumCount = 0;
+
   let lapSum = 0;
   let lapSqSum = 0;
   let lapCount = 0;
 
   for (let y = y0; y <= y1; y += 1) {
     for (let x = x0; x <= x1; x += 1) {
+      const i = (y * width + x) * 4;
+      const isStudioWhite = rgba[i] >= 245 && rgba[i + 1] >= 245 && rgba[i + 2] >= 245;
       const c = lumaAt(x, y);
-      lumSum += c;
-      lumCount += 1;
-      if (x < midX) {
-        leftSum += c;
-        leftCount += 1;
-      } else {
-        rightSum += c;
-        rightCount += 1;
+
+      allLumSum += c;
+      allLumCount += 1;
+
+      if (!isStudioWhite) {
+        lumSum += c;
+        lumCount += 1;
+        if (x < midX) {
+          leftSum += c;
+          leftCount += 1;
+        } else {
+          rightSum += c;
+          rightCount += 1;
+        }
       }
 
       const lap =
@@ -59,7 +71,8 @@ export function analyzePortraitQuality(
     }
   }
 
-  const meanBrightness = lumCount > 0 ? lumSum / lumCount : 128;
+  const meanBrightness =
+    lumCount > 0 ? lumSum / lumCount : allLumCount > 0 ? allLumSum / allLumCount : 128;
   const leftMean = leftCount > 0 ? leftSum / leftCount : meanBrightness;
   const rightMean = rightCount > 0 ? rightSum / rightCount : meanBrightness;
   const leftRightDiff = Math.abs(leftMean - rightMean);

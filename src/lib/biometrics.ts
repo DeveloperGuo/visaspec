@@ -77,6 +77,45 @@ function rotatePoint(dx: number, dy: number, deg: number): Point2D {
   return { x: dx * c - dy * s, y: dx * s + dy * c };
 }
 
+/**
+ * Returns true when the cropped/rotated source photo covers the bottom edge and lower
+ * side torso region (leaving top headroom open to seamless white/light backdrop).
+ */
+export function isLowerFrameCovered(
+  crop: CropTransform,
+  imgW: number,
+  imgH: number,
+  targetW: number,
+  targetH: number,
+  sideCheckFrac = 0.78,
+): boolean {
+  if (!(imgW > 0) || !(imgH > 0) || !(targetW > 0) || !(targetH > 0)) return true;
+  const scale = getCoverScale(imgW, imgH, targetW, targetH) * crop.zoom;
+  const rad = (-crop.rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const eps = 1.5;
+
+  const samplePoints: Array<[number, number]> = [
+    [0, targetH - 1],
+    [targetW / 2, targetH - 1],
+    [targetW - 1, targetH - 1],
+    [0, targetH * sideCheckFrac],
+    [targetW - 1, targetH * sideCheckFrac],
+  ];
+
+  for (const [tx, ty] of samplePoints) {
+    const dx = (tx - targetW / 2 - crop.offsetX * targetW) / scale;
+    const dy = (ty - targetH / 2 - crop.offsetY * targetH) / scale;
+    const ix = dx * cos - dy * sin;
+    const iy = dx * sin + dy * cos;
+    if (Math.abs(ix) > imgW / 2 - eps || iy > imgH / 2 - eps || iy < -imgH / 2) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function computeAutoCropFromLandmarks(
   landmarks: FaceLandmarksSummary,
   imgW: number,
@@ -101,13 +140,6 @@ export function computeAutoCropFromLandmarks(
   const targetH = spec.digitalHeightPx;
   const coverScale = getCoverScale(imgW, imgH, targetW, targetH);
 
-  // Target slightly below midpoint (44% of band) so styled hair keeps clean breathing room.
-  const desiredHeadPct = spec.headMinPct + (spec.headMaxPct - spec.headMinPct) * 0.44;
-  const desiredHeadPx = (desiredHeadPct / 100) * targetH;
-  const rawZoom = desiredHeadPx / (headHeightPx * coverScale);
-  const zoom = Math.max(0.8, Math.min(3.5, Number.isFinite(rawZoom) ? rawZoom : 1));
-  const scale = coverScale * zoom;
-
   const eyeMidImgX = ((landmarks.leftEye.x + landmarks.rightEye.x) / 2 - 0.5) * imgW;
   const eyeMidImgY = ((landmarks.leftEye.y + landmarks.rightEye.y) / 2 - 0.5) * imgH;
   const rotatedEye = rotatePoint(eyeMidImgX, eyeMidImgY, rotationDeg);
@@ -116,15 +148,39 @@ export function computeAutoCropFromLandmarks(
   const desiredEyeFromBottomPct = (spec.eyeMinPct + spec.eyeMaxPct) / 2;
   const desiredEyeY = (1 - desiredEyeFromBottomPct / 100) * targetH - targetH / 2;
 
-  const offsetX = -(rotatedEye.x * scale) / targetW;
-  const offsetY = (desiredEyeY - rotatedEye.y * scale) / targetH;
-
-  return {
-    zoom: Number(zoom.toFixed(3)),
-    offsetX: Number(Math.max(-1.2, Math.min(1.2, offsetX)).toFixed(4)),
-    offsetY: Number(Math.max(-1.2, Math.min(1.2, offsetY)).toFixed(4)),
-    rotationDeg: Number(rotationDeg.toFixed(1)),
+  const buildAtHeadPct = (headPct: number): CropTransform => {
+    const desiredHeadPx = (headPct / 100) * targetH;
+    const rawZoom = desiredHeadPx / (headHeightPx * coverScale);
+    const zoom = Math.max(0.8, Math.min(3.5, Number.isFinite(rawZoom) ? rawZoom : 1));
+    const scale = coverScale * zoom;
+    const offsetX = -(rotatedEye.x * scale) / targetW;
+    const offsetY = (desiredEyeY - rotatedEye.y * scale) / targetH;
+    return {
+      zoom: Number(zoom.toFixed(3)),
+      offsetX: Number(Math.max(-1.2, Math.min(1.2, offsetX)).toFixed(4)),
+      offsetY: Number(Math.max(-1.2, Math.min(1.2, offsetY)).toFixed(4)),
+      rotationDeg: Number(rotationDeg.toFixed(1)),
+    };
   };
+
+  // Start slightly below midpoint (44% of band) for generous hair headroom;
+  // if zooming out or straightening exposes white gaps under shoulders/sides,
+  // gently increase zoom (within official headMaxPct + 0.5%) until edges sit flush.
+  const startHeadPct = spec.headMinPct + (spec.headMaxPct - spec.headMinPct) * 0.44;
+  const maxHeadPct = spec.headMaxPct + 0.5;
+  let crop = buildAtHeadPct(startHeadPct);
+
+  if (!isLowerFrameCovered(crop, imgW, imgH, targetW, targetH)) {
+    for (let hPct = startHeadPct + 1; hPct <= maxHeadPct + 0.01; hPct += 1) {
+      const candidate = buildAtHeadPct(Math.min(hPct, maxHeadPct));
+      crop = candidate;
+      if (isLowerFrameCovered(candidate, imgW, imgH, targetW, targetH)) {
+        break;
+      }
+    }
+  }
+
+  return crop;
 }
 
 export function estimateFaceMetrics(
@@ -281,6 +337,15 @@ export function evaluateCompliance(opts: {
         detail: "Even, well-lit face exposure.",
       });
     }
+  }
+
+  if (!isLowerFrameCovered(crop, imgW, imgH, spec.digitalWidthPx, spec.digitalHeightPx)) {
+    checks.push({
+      id: "edge-margin",
+      label: "Shoulder Edge Margin",
+      status: "warn",
+      detail: "Photo edge shows along the bottom or lower sides — zoom in slightly or step back when retaking.",
+    });
   }
 
   if (typeof estimatedKb === "number" && Number.isFinite(estimatedKb)) {

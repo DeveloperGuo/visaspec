@@ -5,7 +5,7 @@ import {
   type CropTransform,
   type PrintPackMode,
 } from "./biometrics";
-import { dataUrlToUint8Array, setJpegDpi } from "./jpegDpi";
+import { dataUrlToUint8Array, padJpegToMinBytes, setJpegDpi } from "./jpegDpi";
 
 export interface EncodedJpeg {
   dataUrl: string;
@@ -169,8 +169,20 @@ export function encodeJpegWithinBounds(
       best = tryEncode(0.35);
     }
   } else if (minKb !== undefined && best.sizeKb < minKb) {
-    const maxQ = tryEncode(0.99);
-    best = maxQ;
+    best = tryEncode(0.99);
+    if (best.sizeKb < minKb) {
+      const targetKb =
+        maxKb !== undefined ? Math.min(maxKb - 0.5, minKb + 1.5) : minKb + 1.5;
+      const padded = padJpegToMinBytes(best.bytes, Math.round(targetKb * 1024));
+      best = { ...best, bytes: padded, sizeKb: padded.byteLength / 1024 };
+    }
+  } else if (minKb !== undefined && best.sizeKb < minKb + 1.5) {
+    const targetKb =
+      maxKb !== undefined ? Math.min(maxKb - 0.5, minKb + 1.5) : minKb + 1.5;
+    if (best.sizeKb < targetKb) {
+      const padded = padJpegToMinBytes(best.bytes, Math.round(targetKb * 1024));
+      best = { ...best, bytes: padded, sizeKb: padded.byteLength / 1024 };
+    }
   }
 
   return best;
@@ -221,16 +233,18 @@ export function renderPrintSheetCanvas(
     ctx.strokeRect(tile.x, tile.y, tile.width, tile.height);
   }
 
-  // Footer note only when bottom white margin leaves clear room below tiles.
+  // Footer note only when bottom white margin leaves clear room below tiles
+  // AND clear of outer 20px borderless overscan edge.
   const maxBottom = layout.tiles.reduce((acc, t) => Math.max(acc, t.y + t.height), 0);
-  if (canvas.height - maxBottom >= 34) {
+  if (canvas.height - maxBottom >= 54) {
     ctx.fillStyle = "#6b7280";
     ctx.font = "600 20px ui-monospace, monospace";
     ctx.textAlign = "center";
+    const textY = Math.min(canvas.height - 28, maxBottom + 38);
     ctx.fillText(
       `VisaSpec · ${spec.country} ${spec.sizeLabel} · ${layout.count}× copies · Print 4×6" at 100% scale (300 DPI)`,
       canvas.width / 2,
-      canvas.height - 12,
+      textY,
     );
   }
 

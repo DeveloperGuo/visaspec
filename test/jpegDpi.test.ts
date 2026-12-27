@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { setJpegDpi } from "../src/lib/jpegDpi";
+import { padJpegToMinBytes, setJpegDpi } from "../src/lib/jpegDpi";
 
 describe("setJpegDpi", () => {
   it("patches an existing 72 DPI JFIF APP0 header to 300 DPI", () => {
@@ -39,5 +39,28 @@ describe("setJpegDpi", () => {
   it("returns non-JPEG input unchanged", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     expect(setJpegDpi(png, 300)).toBe(png);
+  });
+
+  it("pads a valid JPEG up to minimum byte count using COM segments while preserving SOI/EOI and DPI", () => {
+    const raw = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xe0, 0x00, 0x10,
+      0x4a, 0x46, 0x49, 0x46, 0x00,
+      0x01, 0x01, 0x01,
+      0x01, 0x2c, 0x01, 0x2c,
+      0x00, 0x00,
+      0xff, 0xd9,
+    ]);
+    const padded = padJpegToMinBytes(raw, 42 * 1024);
+    expect(padded.byteLength).toBeGreaterThanOrEqual(42 * 1024);
+    expect(padded[0]).toBe(0xff);
+    expect(padded[1]).toBe(0xd8);
+    expect(padded[padded.length - 2]).toBe(0xff);
+    expect(padded[padded.length - 1]).toBe(0xd9);
+    // DPI preserved
+    expect((padded[14] << 8) | padded[15]).toBe(300);
+    // COM segment inserted immediately after body
+    expect(padded[20]).toBe(0xff);
+    expect(padded[21]).toBe(0xfe);
   });
 });

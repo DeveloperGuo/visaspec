@@ -62,6 +62,55 @@ export function setJpegDpi(jpegBytes: Uint8Array, dpi = 300): Uint8Array {
   return out;
 }
 
+/**
+ * Pads a valid JPEG to at least `minBytes` using standard JPEG COM (0xFF 0xFE) comment
+ * segments right before EOI (0xFF 0xD9). Preserves pixel data and JFIF 300-DPI headers.
+ */
+export function padJpegToMinBytes(jpegBytes: Uint8Array, minBytes: number): Uint8Array {
+  if (
+    jpegBytes.length < 4 ||
+    jpegBytes[0] !== 0xff ||
+    jpegBytes[1] !== 0xd8 ||
+    jpegBytes[jpegBytes.length - 2] !== 0xff ||
+    jpegBytes[jpegBytes.length - 1] !== 0xd9 ||
+    jpegBytes.length >= minBytes
+  ) {
+    return jpegBytes;
+  }
+
+  const needed = Math.ceil(minBytes - jpegBytes.length);
+  const segments: Uint8Array[] = [];
+  let remaining = needed;
+  const markerPayload = 0x20; // benign ASCII space padding
+
+  while (remaining > 0) {
+    // Each COM segment adds 4 header bytes (FF FE lenHi lenLo) + payload bytes.
+    const payloadLen = remaining <= 4 ? 0 : Math.min(65500, remaining - 4);
+    const segLen = payloadLen + 2;
+    const seg = new Uint8Array(payloadLen + 4);
+    seg[0] = 0xff;
+    seg[1] = 0xfe;
+    seg[2] = (segLen >> 8) & 0xff;
+    seg[3] = segLen & 0xff;
+    seg.fill(markerPayload, 4);
+    segments.push(seg);
+    remaining -= seg.length;
+  }
+
+  const extra = segments.reduce((sum, s) => sum + s.length, 0);
+  const out = new Uint8Array(jpegBytes.length + extra);
+  const bodyEnd = jpegBytes.length - 2;
+  out.set(jpegBytes.subarray(0, bodyEnd), 0);
+  let pos = bodyEnd;
+  for (const seg of segments) {
+    out.set(seg, pos);
+    pos += seg.length;
+  }
+  out[pos] = 0xff;
+  out[pos + 1] = 0xd9;
+  return out;
+}
+
 export function downloadJpegBytes(bytes: Uint8Array, filename: string): void {
   const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "image/jpeg" });
   const url = URL.createObjectURL(blob);

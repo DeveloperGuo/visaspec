@@ -54,10 +54,12 @@ describe("biometric geometry math", () => {
       spec,
       landmarks,
       estimatedKb: 140,
+      bgRemoved: true,
     });
     expect(checks.find((c) => c.id === "geometry")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "head-ratio")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "eye-line")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "background")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "filesize")?.status).toBe("pass");
   });
 
@@ -69,8 +71,10 @@ describe("biometric geometry math", () => {
       imgH: 800,
       spec: ds160,
       estimatedKb: 310,
+      bgRemoved: false,
     });
     expect(over.find((c) => c.id === "filesize")?.status).toBe("fail");
+    expect(over.find((c) => c.id === "background")?.status).toBe("warn");
 
     const china = SPEC_BY_ID.get("china-visa")!;
     const under = evaluateCompliance({

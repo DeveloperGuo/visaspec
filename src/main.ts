@@ -17,6 +17,12 @@ import {
   renderPrintSheetCanvas,
   renderSinglePhotoCanvas,
 } from "./lib/exporter";
+import {
+  renderCutoutCanvas,
+  segmentPortraitForeground,
+  type BgFeatherMode,
+  type PortraitMask,
+} from "./lib/bgRemoval";
 import { detectFaceSummary } from "./lib/faceAlign";
 
 declare global {
@@ -30,6 +36,12 @@ interface AppState {
   image: HTMLImageElement | null;
   crop: CropTransform;
   landmarks: FaceLandmarksSummary | null;
+  portraitMask: PortraitMask | null;
+  cutoutCanvas: HTMLCanvasElement | null;
+  bgEnabled: boolean;
+  bgFeather: BgFeatherMode;
+  bgColorOverride: string | null;
+  bgBusy: boolean;
   showGuides: boolean;
   watermarkPreview: boolean;
   aiStatus: string;
@@ -56,20 +68,50 @@ function resolveInitialSpec(): DocumentSpec {
   return DOCUMENT_SPECS[0];
 }
 
+const BG_SWATCHES: ReadonlyArray<{ id: string; label: string; color: string | null }> = [
+  { id: "spec", label: "Spec", color: null },
+  { id: "white", label: "White", color: "#FFFFFF" },
+  { id: "grey", label: "Light Grey", color: "#F3F4F6" },
+  { id: "blue", label: "Light Blue", color: "#E8F1FA" },
+];
+
 const state: AppState = {
   spec: resolveInitialSpec(),
   image: null,
   crop: { ...DEFAULT_CROP },
   landmarks: null,
+  portraitMask: null,
+  cutoutCanvas: null,
+  bgEnabled: false,
+  bgFeather: "balanced",
+  bgColorOverride: null,
+  bgBusy: false,
   showGuides: true,
   watermarkPreview: false,
-  aiStatus: "Tip: Load your photo (or try the sample studio portrait) — zero uploads, runs locally.",
+  aiStatus: "Tip: Load your photo (or try the sample portrait) — zero uploads, runs 100% locally.",
   aiBusy: false,
   digitalDataUrl: "",
   digitalSizeKb: 0,
   sheetDataUrl: "",
   sheetCount: computePrintSheetLayout(resolveInitialSpec()).count,
 };
+
+function getActiveSource(): HTMLImageElement | HTMLCanvasElement | null {
+  if (state.bgEnabled && state.cutoutCanvas) {
+    return state.cutoutCanvas;
+  }
+  return state.image;
+}
+
+function getActiveBgColor(): string {
+  return state.bgColorOverride ?? state.spec.bgColor;
+}
+
+function getActiveBgLabel(): string {
+  if (!state.bgColorOverride) return state.spec.bgLabel;
+  const hit = BG_SWATCHES.find((s) => s.color === state.bgColorOverride);
+  return hit ? hit.label : state.bgColorOverride;
+}
 
 function esc(s: string): string {
   return s
@@ -94,8 +136,10 @@ function downloadDataUrl(dataUrl: string, filename: string): void {
 
 function refreshExportsAndPreview(): void {
   const previewCanvas = document.getElementById("preview-canvas") as HTMLCanvasElement | null;
-  const img = state.image;
+  const source = getActiveSource();
+  const bgColor = getActiveBgColor();
   const spec = state.spec;
+  const specWithBg: DocumentSpec = { ...spec, bgColor };
 
   if (previewCanvas) {
     const maxW = 360;
@@ -106,8 +150,8 @@ function refreshExportsAndPreview(): void {
     previewCanvas.height = ch;
     const ctx = previewCanvas.getContext("2d")!;
 
-    if (img) {
-      drawCroppedPhoto(ctx, img, cw, ch, state.crop, spec.bgColor);
+    if (source) {
+      drawCroppedPhoto(ctx, source, cw, ch, state.crop, bgColor);
       if (state.watermarkPreview) {
         drawWatermark(ctx, cw, ch);
       }
@@ -115,7 +159,7 @@ function refreshExportsAndPreview(): void {
         drawBiometricOverlay(ctx, cw, ch, spec);
       }
     } else {
-      ctx.fillStyle = spec.bgColor;
+      ctx.fillStyle = bgColor;
       ctx.fillRect(0, 0, cw, ch);
       drawBiometricOverlay(ctx, cw, ch, spec);
       ctx.fillStyle = "#6b7280";
@@ -125,8 +169,8 @@ function refreshExportsAndPreview(): void {
     }
   }
 
-  if (img) {
-    const singleCanvas = renderSinglePhotoCanvas(img, state.crop, spec, {
+  if (source) {
+    const singleCanvas = renderSinglePhotoCanvas(source, state.crop, specWithBg, {
       watermark: state.watermarkPreview,
     });
     const encoded = encodeJpegWithinBounds(singleCanvas, {
@@ -136,7 +180,7 @@ function refreshExportsAndPreview(): void {
     state.digitalDataUrl = encoded.dataUrl;
     state.digitalSizeKb = encoded.sizeKb;
 
-    const sheet = renderPrintSheetCanvas(img, state.crop, spec, {
+    const sheet = renderPrintSheetCanvas(source, state.crop, specWithBg, {
       watermark: state.watermarkPreview,
     });
     state.sheetDataUrl = sheet.canvas.toDataURL("image/jpeg", 0.9);
@@ -148,7 +192,84 @@ function refreshExportsAndPreview(): void {
     state.sheetCount = computePrintSheetLayout(spec).count;
   }
 
+  renderBgControls();
   renderComplianceAndExport();
+}
+
+function renderBgControls(): void {
+  const host = document.getElementById("bg-controls");
+  if (!host) return;
+  if (!state.image) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
+  const hasMask = Boolean(state.cutoutCanvas);
+  host.innerHTML = `
+    <div class="bg-controls-head">
+      <label class="guide-toggle">
+        <input type="checkbox" id="bg-enable-toggle"${state.bgEnabled ? " checked" : ""}${hasMask ? "" : " disabled"} />
+        <span>Use Clean Studio Background${hasMask ? "" : " (run Remove BG first)"}</span>
+      </label>
+    </div>
+    ${
+      hasMask
+        ? `<div class="bg-controls-row">
+            <div class="bg-group">
+              <span class="bg-label">Edge</span>
+              <div class="seg-group">
+                ${(["tight", "balanced", "soft"] as const)
+                  .map(
+                    (m) =>
+                      `<button type="button" class="seg-btn${state.bgFeather === m ? " active" : ""}" data-feather="${m}">${m[0].toUpperCase()}${m.slice(1)}</button>`,
+                  )
+                  .join("")}
+              </div>
+            </div>
+            <div class="bg-group">
+              <span class="bg-label">Backdrop</span>
+              <div class="swatch-group">
+                ${BG_SWATCHES.map((s) => {
+                  const active = state.bgColorOverride === s.color;
+                  const swatchHex = s.color ?? state.spec.bgColor;
+                  return `<button type="button" class="swatch-btn${active ? " active" : ""}" data-bg-swatch="${s.id}" title="${esc(s.label)}">
+                    <span class="swatch-dot" style="background:${swatchHex};"></span>
+                    <span>${esc(s.label)}</span>
+                  </button>`;
+                }).join("")}
+              </div>
+            </div>
+          </div>`
+        : ""
+    }
+  `;
+
+  host.querySelector<HTMLInputElement>("#bg-enable-toggle")?.addEventListener("change", (ev) => {
+    state.bgEnabled = (ev.target as HTMLInputElement).checked;
+    refreshExportsAndPreview();
+  });
+
+  host.querySelectorAll<HTMLButtonElement>("[data-feather]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.feather as BgFeatherMode;
+      state.bgFeather = mode;
+      if (state.image && state.portraitMask) {
+        state.cutoutCanvas = renderCutoutCanvas(state.image, state.portraitMask, mode);
+        state.bgEnabled = true;
+      }
+      refreshExportsAndPreview();
+    });
+  });
+
+  host.querySelectorAll<HTMLButtonElement>("[data-bg-swatch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const hit = BG_SWATCHES.find((s) => s.id === btn.dataset.bgSwatch);
+      if (!hit) return;
+      state.bgColorOverride = hit.color;
+      state.bgEnabled = true;
+      refreshExportsAndPreview();
+    });
+  });
 }
 
 function renderSpecDetails(): void {
@@ -236,6 +357,8 @@ function renderComplianceAndExport(): void {
       spec,
       landmarks: state.landmarks,
       estimatedKb: state.digitalSizeKb,
+      bgRemoved: state.bgEnabled && Boolean(state.cutoutCanvas),
+      bgColorLabel: getActiveBgLabel(),
     });
     checksHost.innerHTML = checks
       .map(
@@ -321,21 +444,58 @@ function syncSliders(): void {
   if (rv) rv.textContent = `${state.crop.rotationDeg.toFixed(1)}°`;
 }
 
+function syncActionButtons(): void {
+  const alignBtn = document.getElementById("ai-align-btn") as HTMLButtonElement | null;
+  if (alignBtn) {
+    alignBtn.disabled = state.aiBusy || !state.image;
+    alignBtn.textContent = state.aiBusy ? "Aligning face…" : "Auto-Align Face (AI)";
+  }
+  const bgBtn = document.getElementById("ai-bg-btn") as HTMLButtonElement | null;
+  if (bgBtn) {
+    bgBtn.disabled = state.bgBusy || !state.image;
+    bgBtn.textContent = state.bgBusy
+      ? "Removing BG…"
+      : state.cutoutCanvas
+        ? "Re-run BG (AI)"
+        : "Remove Background (AI)";
+  }
+}
+
 function setAiStatus(msg: string, busy = false): void {
   state.aiStatus = msg;
   state.aiBusy = busy;
   const el = document.getElementById("ai-status");
-  const btn = document.getElementById("ai-align-btn") as HTMLButtonElement | null;
   if (el) el.textContent = msg;
-  if (btn) {
-    btn.disabled = busy || !state.image;
-    btn.textContent = busy ? "Aligning face…" : "Auto-Align Face (AI)";
+  syncActionButtons();
+}
+
+async function runRemoveBackground(): Promise<void> {
+  if (!state.image || state.bgBusy) return;
+  state.bgBusy = true;
+  const el = document.getElementById("ai-status");
+  if (el) el.textContent = "Loading on-device MediaPipe Portrait Segmenter (first run caches model locally)…";
+  syncActionButtons();
+
+  const mask = await segmentPortraitForeground(state.image);
+  state.bgBusy = false;
+  if (!mask) {
+    if (el) el.textContent = "Background removal could not run (offline or blocked CDN). Original photo kept safely.";
+    syncActionButtons();
+    return;
   }
+  state.portraitMask = mask;
+  state.cutoutCanvas = renderCutoutCanvas(state.image, mask, state.bgFeather);
+  state.bgEnabled = true;
+  if (el) {
+    el.textContent = `Studio background applied locally (${mask.modelName})! Adjust Edge softness or Backdrop below.`;
+  }
+  syncActionButtons();
+  refreshExportsAndPreview();
 }
 
 async function runAutoAlign(): Promise<void> {
   if (!state.image || state.aiBusy) return;
-  setAiStatus("Loading MediaPipe FaceLandmarker locally (first run downloads ~3 MB model)…", true);
+  setAiStatus("Loading MediaPipe FaceLandmarker locally (first run downloads ~3.6 MB model)…", true);
   const landmarks = await detectFaceSummary(state.image);
   if (!landmarks) {
     state.landmarks = null;
@@ -358,9 +518,15 @@ async function runAutoAlign(): Promise<void> {
 function handleNewImage(img: HTMLImageElement, label: string): void {
   state.image = img;
   state.landmarks = null;
+  state.portraitMask = null;
+  state.cutoutCanvas = null;
+  state.bgEnabled = false;
   state.crop = { ...DEFAULT_CROP };
   syncSliders();
-  setAiStatus(`Loaded ${label} (${img.naturalWidth || img.width}×${img.naturalHeight || img.height} px) locally. Tap Auto-Align Face or drag to frame.`, false);
+  setAiStatus(
+    `Loaded ${label} (${img.naturalWidth || img.width}×${img.naturalHeight || img.height} px) locally. Tap Auto-Align Face or Remove Background.`,
+    false,
+  );
   refreshExportsAndPreview();
 }
 
@@ -399,6 +565,7 @@ function renderShell(root: HTMLElement): void {
             </label>
             <button type="button" class="btn" id="sample-btn">Try Sample Portrait</button>
             <button type="button" class="btn btn-teal" id="ai-align-btn" disabled>Auto-Align Face (AI)</button>
+            <button type="button" class="btn btn-bg" id="ai-bg-btn" disabled>Remove Background (AI)</button>
           </div>
 
           <p id="ai-status" class="ai-status">${esc(state.aiStatus)}</p>
@@ -406,6 +573,8 @@ function renderShell(root: HTMLElement): void {
           <div class="canvas-stage">
             <canvas id="preview-canvas" class="preview-canvas"></canvas>
           </div>
+
+          <div id="bg-controls" class="bg-controls" hidden></div>
 
           <div class="controls-grid">
             <label class="slider-row">
@@ -442,7 +611,7 @@ function renderShell(root: HTMLElement): void {
     </main>
 
     <footer class="container footer">
-      <strong>VisaSpec</strong> — Privacy-first passport &amp; visa photo formatter. All image processing executes locally inside your browser via HTML5 Canvas &amp; MediaPipe. Double-check current embassy rules before submitting official applications.
+      <strong>VisaSpec</strong> — Privacy-first passport &amp; visa photo formatter. All image processing (crop, MediaPipe FaceLandmarker alignment, and portrait background removal) executes locally inside your browser. Double-check current embassy rules before submitting official applications.
     </footer>
   `;
 
@@ -452,6 +621,7 @@ function renderShell(root: HTMLElement): void {
     const next = SPEC_BY_ID.get(id);
     if (!next) return;
     state.spec = next;
+    state.bgColorOverride = null;
     const h1 = document.getElementById("page-heading");
     if (h1) h1.textContent = `${next.flag} ${next.documentName} Formatter`;
     if (state.landmarks && state.image) {
@@ -495,9 +665,12 @@ function renderShell(root: HTMLElement): void {
     handleNewImage(sample, "Sample Studio Portrait");
   });
 
-  // MediaPipe Auto-Align
+  // MediaPipe Auto-Align & Background Removal
   root.querySelector("#ai-align-btn")?.addEventListener("click", () => {
     void runAutoAlign();
+  });
+  root.querySelector("#ai-bg-btn")?.addEventListener("click", () => {
+    void runRemoveBackground();
   });
 
   // Sliders

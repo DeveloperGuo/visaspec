@@ -156,8 +156,10 @@ export function evaluateCompliance(opts: {
   spec: DocumentSpec;
   landmarks?: FaceLandmarksSummary | null;
   estimatedKb?: number | null;
+  bgRemoved?: boolean;
+  bgColorLabel?: string;
 }): ComplianceCheck[] {
-  const { crop, imgW, imgH, spec, landmarks, estimatedKb } = opts;
+  const { crop, imgW, imgH, spec, landmarks, estimatedKb, bgRemoved, bgColorLabel } = opts;
   const checks: ComplianceCheck[] = [];
 
   checks.push({
@@ -217,6 +219,22 @@ export function evaluateCompliance(opts: {
       label: "Biometric Framing",
       status: "warn",
       detail: `Tap "Auto-Align Face (AI)" or align eyes inside the ${spec.eyeMinPct}–${spec.eyeMaxPct}% band manually.`,
+    });
+  }
+
+  if (bgRemoved) {
+    checks.push({
+      id: "background",
+      label: "Background Uniformity",
+      status: "pass",
+      detail: `Uniform ${bgColorLabel ?? spec.bgLabel} studio background applied on-device.`,
+    });
+  } else {
+    checks.push({
+      id: "background",
+      label: "Background Uniformity",
+      status: "warn",
+      detail: `Original wall kept — ensure plain ${spec.bgLabel.toLowerCase()} backdrop or tap Remove Background (AI).`,
     });
   }
 

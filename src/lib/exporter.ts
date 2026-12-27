@@ -236,12 +236,24 @@ export function createSamplePortraitImage(): Promise<HTMLImageElement> {
   c.height = 1100;
   const ctx = c.getContext("2d")!;
 
-  // Soft studio backdrop
-  const grad = ctx.createLinearGradient(0, 0, 0, c.height);
-  grad.addColorStop(0, "#f5f6f8");
-  grad.addColorStop(1, "#e7ebf0");
+  // Realistic indoor room backdrop so AI background removal shows a clear studio-white swap
+  const grad = ctx.createLinearGradient(0, 0, c.width, c.height);
+  grad.addColorStop(0, "#cfd6de");
+  grad.addColorStop(0.55, "#dde2e8");
+  grad.addColorStop(1, "#c5cdd6");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, c.width, c.height);
+
+  // Subtle window & wall frame behind subject
+  ctx.fillStyle = "#e6eef6";
+  ctx.fillRect(60, 70, 210, 420);
+  ctx.strokeStyle = "#b5c0cc";
+  ctx.lineWidth = 10;
+  ctx.strokeRect(60, 70, 210, 420);
+  ctx.fillStyle = "#c1c9d4";
+  ctx.fillRect(660, 120, 180, 240);
+  ctx.fillStyle = "#b9c2ce";
+  ctx.fillRect(0, 740, c.width, 14);
 
   // Subtle jacket/shoulders
   ctx.fillStyle = "#1f2937";

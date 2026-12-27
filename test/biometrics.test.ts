@@ -66,12 +66,28 @@ describe("biometric geometry math", () => {
       landmarks,
       estimatedKb: 140,
       bgRemoved: true,
+      quality: { sharpnessScore: 42, meanBrightness: 148, leftRightDiff: 8 },
     });
     expect(checks.find((c) => c.id === "geometry")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "head-ratio")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "eye-line")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "background")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "sharpness")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "lighting")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "filesize")?.status).toBe("pass");
+  });
+
+  it("flags soft focus and dim lighting in compliance checks", () => {
+    const spec = SPEC_BY_ID.get("us-passport")!;
+    const checks = evaluateCompliance({
+      crop: DEFAULT_CROP,
+      imgW: 800,
+      imgH: 800,
+      spec,
+      quality: { sharpnessScore: 8, meanBrightness: 78, leftRightDiff: 10 },
+    });
+    expect(checks.find((c) => c.id === "sharpness")?.status).toBe("warn");
+    expect(checks.find((c) => c.id === "lighting")?.status).toBe("warn");
   });
 
   it("flags oversized digital files and undersized China COVA files", () => {

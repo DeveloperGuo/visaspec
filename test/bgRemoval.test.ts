@@ -4,6 +4,7 @@ import {
   computeForegroundAlpha,
   computeSegmentationRoi,
   decontaminateAlphaEdges,
+  fillInteriorMaskHoles,
   hexToRgb,
   smoothstep,
 } from "../src/lib/bgRemoval";
@@ -76,5 +77,25 @@ describe("bgRemoval pure alpha math", () => {
     expect(rgba[0]).toBeGreaterThan(40);
     expect(rgba[4]).toBe(40);
     expect(rgba[8]).toBe(40);
+  });
+
+  it("fills enclosed interior holes while preserving exterior background", () => {
+    // 7x7 grid: outer ring is background (1.0), interior 5x5 is foreground (0.0)
+    // except center pixel (3,3) which simulates a specular highlight hole (0.95).
+    const w = 7;
+    const h = 7;
+    const bg = new Float32Array(w * h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const isOuter = x === 0 || x === w - 1 || y === 0;
+        bg[y * w + x] = isOuter ? 1.0 : 0.0;
+      }
+    }
+    bg[3 * w + 3] = 0.95; // enclosed shoulder highlight hole
+
+    const filled = fillInteriorMaskHoles(bg, w, h, 0.5);
+    expect(filled[0]).toBe(1.0);          // exterior corner stays background
+    expect(filled[3 * w + 3]).toBe(0);    // interior hole closed to foreground
+    expect(filled[2 * w + 3]).toBe(0);    // foreground stays foreground
   });
 });

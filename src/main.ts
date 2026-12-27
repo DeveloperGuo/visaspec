@@ -26,6 +26,7 @@ import {
 } from "./lib/exporter";
 import { detectFaceSummary } from "./lib/faceAlign";
 import { downloadJpegBytes } from "./lib/jpegDpi";
+import { measureCanvasQuality, type PhotoQualityMetrics } from "./lib/quality";
 
 declare global {
   interface Window {
@@ -52,6 +53,7 @@ interface AppState {
   aiBusy: boolean;
   digitalBytes: Uint8Array | null;
   digitalSizeKb: number;
+  quality: PhotoQualityMetrics | null;
   sheetBytes: Uint8Array | null;
   sheetPreviewUrl: string;
   sheetCount: number;
@@ -104,6 +106,7 @@ const state: AppState = {
   aiBusy: false,
   digitalBytes: null,
   digitalSizeKb: 0,
+  quality: null,
   sheetBytes: null,
   sheetPreviewUrl: "",
   sheetCount: computePrintSheetLayout(initialSpec, 6, 4, 300, "safe_bleed").count,
@@ -206,6 +209,7 @@ function rebuildExports(): void {
     });
     state.digitalBytes = encoded.bytes;
     state.digitalSizeKb = encoded.sizeKb;
+    state.quality = measureCanvasQuality(singleCanvas);
 
     const sheet = renderPrintSheetCanvas(source, state.crop, specWithBg, {
       watermark: state.watermarkPreview,
@@ -217,6 +221,7 @@ function rebuildExports(): void {
   } else {
     state.digitalBytes = null;
     state.digitalSizeKb = 0;
+    state.quality = null;
     state.sheetBytes = null;
     state.sheetPreviewUrl = "";
     state.sheetCount = computePrintSheetLayout(spec, 6, 4, 300, state.packMode).count;
@@ -426,6 +431,7 @@ function renderComplianceAndExport(): void {
       estimatedKb: state.digitalSizeKb,
       bgRemoved: state.bgEnabled && Boolean(state.cutoutCanvas),
       bgColorLabel: getActiveBgLabel(),
+      quality: state.quality,
     });
     checksHost.innerHTML = checks
       .map(
@@ -899,7 +905,7 @@ function renderShell(root: HTMLElement): void {
           <video id="camera-video" class="camera-video" playsinline muted></video>
           <canvas id="camera-guide-canvas" class="camera-guide-canvas"></canvas>
         </div>
-        <p id="camera-status" class="camera-status">Opening camera…</p>
+        <p id="camera-status" class="camera-status">Opening camera… Face a bright window; plain crew-neck shirt works cleanest.</p>
         <div class="camera-actions">
           <button type="button" class="btn btn-quiet" id="camera-flip-btn">Flip</button>
           <button type="button" class="btn btn-quiet" id="camera-timer-btn">Timer: Off</button>

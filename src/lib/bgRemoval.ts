@@ -50,6 +50,74 @@ export function computeForegroundAlpha(
 }
 
 /**
+ * Exterior-connected 4-neighbor BFS flood-fill over background pixels seeded from
+ * top/left/right borders. Any enclosed high-bgProb patch (e.g., bright specular highlights
+ * on a dark hoodie shoulder or white shirt) is restored to foreground (bgProb = 0).
+ * Keeps a 1px soft boundary halo untouched around exterior-connected background.
+ */
+export function fillInteriorMaskHoles(
+  bgProbs: Float32Array,
+  width: number,
+  height: number,
+  bgThreshold = 0.5,
+): Float32Array {
+  const count = width * height;
+  if (count === 0 || width < 3 || height < 3) return new Float32Array(bgProbs);
+
+  const visited = new Uint8Array(count);
+  const queue = new Int32Array(count);
+  let head = 0;
+  let tail = 0;
+
+  const enqueue = (x: number, y: number) => {
+    const idx = y * width + x;
+    if (visited[idx] || bgProbs[idx] < bgThreshold) return;
+    visited[idx] = 1;
+    queue[tail] = idx;
+    tail += 1;
+  };
+
+  // Seed top, left, and right edges (subject shoulders sit on bottom edge).
+  for (let x = 0; x < width; x += 1) enqueue(x, 0);
+  for (let y = 1; y < height; y += 1) {
+    enqueue(0, y);
+    enqueue(width - 1, y);
+  }
+
+  while (head < tail) {
+    const idx = queue[head];
+    head += 1;
+    const x = idx % width;
+    const y = (idx - x) / width;
+
+    if (x > 0) enqueue(x - 1, y);
+    if (x + 1 < width) enqueue(x + 1, y);
+    if (y > 0) enqueue(x, y - 1);
+    if (y + 1 < height) enqueue(x, y + 1);
+  }
+
+  const out = new Float32Array(bgProbs);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const idx = y * width + x;
+      if (visited[idx]) continue;
+
+      // Preserve soft alpha within 1px of exterior background for anti-aliased hair edges.
+      const nearExterior =
+        (x > 0 && visited[idx - 1]) ||
+        (x + 1 < width && visited[idx + 1]) ||
+        (y > 0 && visited[idx - width]) ||
+        (y + 1 < height && visited[idx + width]);
+
+      if (!nearExterior) {
+        out[idx] = 0;
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Builds RGBA mask bytes where the alpha channel carries foreground opacity.
  */
 export function buildAlphaMaskBytes(
@@ -59,11 +127,16 @@ export function buildAlphaMaskBytes(
   opts: { isBackgroundMask: boolean; mode: BgFeatherMode },
 ): Uint8ClampedArray {
   const count = width * height;
-  const out = new Uint8ClampedArray(count * 4);
+  const rawBg = new Float32Array(count);
   for (let i = 0; i < count; i += 1) {
     const raw = probs[i] ?? 0;
-    const bgProb = opts.isBackgroundMask ? raw : 1 - raw;
-    const alpha = computeForegroundAlpha(bgProb, opts.mode);
+    rawBg[i] = opts.isBackgroundMask ? raw : 1 - raw;
+  }
+  const cleanedBg = fillInteriorMaskHoles(rawBg, width, height, 0.5);
+
+  const out = new Uint8ClampedArray(count * 4);
+  for (let i = 0; i < count; i += 1) {
+    const alpha = computeForegroundAlpha(cleanedBg[i], opts.mode);
     const idx = i * 4;
     out[idx] = 255;
     out[idx + 1] = 255;
@@ -300,7 +373,7 @@ export function renderCutoutCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   if ("filter" in ctx) {
-    ctx.filter = "blur(1.2px)";
+    ctx.filter = "blur(0.8px)";
   }
   if (mask.roi) {
     ctx.drawImage(

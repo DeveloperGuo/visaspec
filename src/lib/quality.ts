@@ -1,0 +1,92 @@
+export interface PhotoQualityMetrics {
+  sharpnessScore: number;
+  meanBrightness: number;
+  leftRightDiff: number;
+}
+
+/**
+ * Resolution-independent focus & lighting analyzer over the central face box.
+ */
+export function analyzePortraitQuality(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): PhotoQualityMetrics {
+  const x0 = Math.max(1, Math.floor(width * 0.25));
+  const x1 = Math.min(width - 2, Math.ceil(width * 0.75));
+  const y0 = Math.max(1, Math.floor(height * 0.18));
+  const y1 = Math.min(height - 2, Math.ceil(height * 0.72));
+  const midX = (x0 + x1) / 2;
+
+  const lumaAt = (px: number, py: number): number => {
+    const i = (py * width + px) * 4;
+    return 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2];
+  };
+
+  let lumSum = 0;
+  let lumCount = 0;
+  let leftSum = 0;
+  let leftCount = 0;
+  let rightSum = 0;
+  let rightCount = 0;
+
+  let lapSum = 0;
+  let lapSqSum = 0;
+  let lapCount = 0;
+
+  for (let y = y0; y <= y1; y += 1) {
+    for (let x = x0; x <= x1; x += 1) {
+      const c = lumaAt(x, y);
+      lumSum += c;
+      lumCount += 1;
+      if (x < midX) {
+        leftSum += c;
+        leftCount += 1;
+      } else {
+        rightSum += c;
+        rightCount += 1;
+      }
+
+      const lap =
+        4 * c -
+        lumaAt(x - 1, y) -
+        lumaAt(x + 1, y) -
+        lumaAt(x, y - 1) -
+        lumaAt(x, y + 1);
+      lapSum += lap;
+      lapSqSum += lap * lap;
+      lapCount += 1;
+    }
+  }
+
+  const meanBrightness = lumCount > 0 ? lumSum / lumCount : 128;
+  const leftMean = leftCount > 0 ? leftSum / leftCount : meanBrightness;
+  const rightMean = rightCount > 0 ? rightSum / rightCount : meanBrightness;
+  const leftRightDiff = Math.abs(leftMean - rightMean);
+
+  const lapMean = lapCount > 0 ? lapSum / lapCount : 0;
+  const lapVar = lapCount > 0 ? Math.max(0, lapSqSum / lapCount - lapMean * lapMean) : 0;
+  const sharpnessScore = lapVar / 12;
+
+  return {
+    sharpnessScore: Number(sharpnessScore.toFixed(1)),
+    meanBrightness: Number(meanBrightness.toFixed(1)),
+    leftRightDiff: Number(leftRightDiff.toFixed(1)),
+  };
+}
+
+export function measureCanvasQuality(sourceCanvas: HTMLCanvasElement): PhotoQualityMetrics | null {
+  try {
+    const size = 240;
+    const sample = document.createElement("canvas");
+    sample.width = size;
+    sample.height = size;
+    const ctx = sample.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(sourceCanvas, 0, 0, size, size);
+    const data = ctx.getImageData(0, 0, size, size).data;
+    return analyzePortraitQuality(data, size, size);
+  } catch {
+    return null;
+  }
+}

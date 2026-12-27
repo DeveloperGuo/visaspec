@@ -1,4 +1,8 @@
 import type { DocumentSpec } from "../data/specs";
+import type { PhotoQualityMetrics } from "./quality";
+
+/** Accounts for typical hair volume above MediaPipe FaceMesh forehead landmark #10. */
+export const CROWN_ABOVE_FOREHEAD_RATIO = 0.48;
 
 export interface CropTransform {
   /** zoom = 1 means image minimally covers the target frame. */
@@ -89,7 +93,7 @@ export function computeAutoCropFromLandmarks(
   const rotationDeg = Math.max(-15, Math.min(15, Number.isFinite(rawDeg) ? rawDeg : 0));
 
   const foreheadToChin = Math.max(0.05, landmarks.chin.y - landmarks.forehead.y);
-  const crownY = Math.max(0, landmarks.forehead.y - foreheadToChin * 0.36);
+  const crownY = Math.max(0, landmarks.forehead.y - foreheadToChin * CROWN_ABOVE_FOREHEAD_RATIO);
   const headHeightFrac = Math.max(0.08, landmarks.chin.y - crownY);
   const headHeightPx = headHeightFrac * imgH;
 
@@ -97,7 +101,8 @@ export function computeAutoCropFromLandmarks(
   const targetH = spec.digitalHeightPx;
   const coverScale = getCoverScale(imgW, imgH, targetW, targetH);
 
-  const desiredHeadPct = (spec.headMinPct + spec.headMaxPct) / 2;
+  // Target slightly below midpoint (44% of band) so styled hair keeps clean breathing room.
+  const desiredHeadPct = spec.headMinPct + (spec.headMaxPct - spec.headMinPct) * 0.44;
   const desiredHeadPx = (desiredHeadPct / 100) * targetH;
   const rawZoom = desiredHeadPx / (headHeightPx * coverScale);
   const zoom = Math.max(0.8, Math.min(3.5, Number.isFinite(rawZoom) ? rawZoom : 1));
@@ -135,7 +140,7 @@ export function estimateFaceMetrics(
   const scale = coverScale * crop.zoom;
 
   const foreheadToChin = Math.max(0.05, landmarks.chin.y - landmarks.forehead.y);
-  const crownY = Math.max(0, landmarks.forehead.y - foreheadToChin * 0.36);
+  const crownY = Math.max(0, landmarks.forehead.y - foreheadToChin * CROWN_ABOVE_FOREHEAD_RATIO);
   const headHeightPx = (landmarks.chin.y - crownY) * imgH * scale;
   const headPct = (headHeightPx / targetH) * 100;
 
@@ -161,8 +166,9 @@ export function evaluateCompliance(opts: {
   estimatedKb?: number | null;
   bgRemoved?: boolean;
   bgColorLabel?: string;
+  quality?: PhotoQualityMetrics | null;
 }): ComplianceCheck[] {
-  const { crop, imgW, imgH, spec, landmarks, estimatedKb, bgRemoved, bgColorLabel } = opts;
+  const { crop, imgW, imgH, spec, landmarks, estimatedKb, bgRemoved, bgColorLabel, quality } = opts;
   const checks: ComplianceCheck[] = [];
 
   checks.push({
@@ -239,6 +245,42 @@ export function evaluateCompliance(opts: {
       status: "warn",
       detail: `Original wall kept — ensure plain ${spec.bgLabel.toLowerCase()} backdrop or tap Remove Background (AI).`,
     });
+  }
+
+  if (quality) {
+    const sharpOk = quality.sharpnessScore >= 18;
+    checks.push({
+      id: "sharpness",
+      label: "Focus & Sharpness",
+      status: sharpOk ? "pass" : "warn",
+      detail: sharpOk
+        ? `Crisp facial detail (score ${quality.sharpnessScore.toFixed(0)}).`
+        : `Face looks slightly soft (score ${quality.sharpnessScore.toFixed(0)}) — tap to focus on your eyes or use the rear camera in brighter light.`,
+    });
+
+    const tooDim = quality.meanBrightness < 95;
+    const tooBright = quality.meanBrightness > 225;
+    const uneven = quality.leftRightDiff > 26;
+    if (tooDim || tooBright || uneven) {
+      const reason = tooDim
+        ? "Face is underexposed — face a bright window evenly."
+        : tooBright
+          ? "Face looks overexposed — step slightly back from direct light."
+          : "Uneven side shadow detected — face the light source straight on.";
+      checks.push({
+        id: "lighting",
+        label: "Face Lighting & Shadows",
+        status: "warn",
+        detail: reason,
+      });
+    } else {
+      checks.push({
+        id: "lighting",
+        label: "Face Lighting & Shadows",
+        status: "pass",
+        detail: "Even, well-lit face exposure.",
+      });
+    }
   }
 
   if (typeof estimatedKb === "number" && Number.isFinite(estimatedKb)) {

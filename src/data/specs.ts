@@ -60,7 +60,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
       },
       {
         q: "How many US passport photos fit on a 4×6 print sheet?",
-        a: "Six 2×2 inch photos fit cleanly on a standard 4×6 inch (1200×1800 px at 300 DPI) print sheet with cut margins.",
+        a: "Choose 2× Safe Bleed (extra white margin so borderless kiosk printers won't trim your photo undersized) or 6× Max Pack (full 6-up 2×2 inch grid printed at 100% scale / No Crop).",
       },
     ],
   },

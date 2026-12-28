@@ -152,4 +152,57 @@ describe("biometric geometry math", () => {
     expect(checks.find((c) => c.id === "head-ratio")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "edge-margin")?.status).toBe("warn");
   });
+
+  it("evaluates head pose, expression, and eyes-open checks and sorts warnings before passes", () => {
+    const spec = SPEC_BY_ID.get("us-passport")!;
+    const baseLandmarks = {
+      leftEye: { x: 0.43, y: 0.43 },
+      rightEye: { x: 0.57, y: 0.43 },
+      forehead: { x: 0.5, y: 0.3 },
+      chin: { x: 0.5, y: 0.65 },
+    };
+    const crop = computeAutoCropFromLandmarks(baseLandmarks, 864, 1152, spec);
+
+    const passChecks = evaluateCompliance({
+      crop,
+      imgW: 864,
+      imgH: 1152,
+      spec,
+      landmarks: {
+        ...baseLandmarks,
+        pose: { yawDeg: 2, pitchDeg: -3 },
+        expression: { smileScore: 0.05, jawOpenScore: 0.02, eyeBlinkScore: 0.08 },
+      },
+      bgRemoved: true,
+      estimatedKb: 120,
+    });
+    expect(passChecks.find((c) => c.id === "head-pose")?.status).toBe("pass");
+    expect(passChecks.find((c) => c.id === "expression")?.status).toBe("pass");
+    expect(passChecks.find((c) => c.id === "eyes-open")?.status).toBe("pass");
+
+    const warnChecks = evaluateCompliance({
+      crop,
+      imgW: 864,
+      imgH: 1152,
+      spec,
+      landmarks: {
+        ...baseLandmarks,
+        pose: { yawDeg: 18, pitchDeg: 1 },
+        expression: { smileScore: 0.62, jawOpenScore: 0.31, eyeBlinkScore: 0.65 },
+      },
+      bgRemoved: true,
+      estimatedKb: 120,
+    });
+    expect(warnChecks.find((c) => c.id === "head-pose")?.status).toBe("warn");
+    expect(warnChecks.find((c) => c.id === "expression")?.status).toBe("warn");
+    expect(warnChecks.find((c) => c.id === "eyes-open")?.status).toBe("warn");
+
+    // Warnings/failures must be sorted ahead of pass checks
+    const firstPassIdx = warnChecks.findIndex((c) => c.status === "pass");
+    const lastWarnIdx = warnChecks.reduce((acc, c, i) => (c.status !== "pass" ? i : acc), -1);
+    expect(lastWarnIdx).toBeGreaterThanOrEqual(0);
+    if (firstPassIdx >= 0) {
+      expect(lastWarnIdx).toBeLessThan(firstPassIdx);
+    }
+  });
 });

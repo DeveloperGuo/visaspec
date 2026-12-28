@@ -19,7 +19,6 @@ import {
   createSamplePortraitImage,
   drawBiometricOverlay,
   drawCroppedPhoto,
-  drawWatermark,
   encodeJpegWithinBounds,
   renderPrintSheetCanvas,
   renderSinglePhotoCanvas,
@@ -48,7 +47,7 @@ interface AppState {
   bgBusy: boolean;
   autoFixBusy: boolean;
   showGuides: boolean;
-  watermarkPreview: boolean;
+  compareOriginal: boolean;
   aiStatus: string;
   aiBusy: boolean;
   digitalBytes: Uint8Array | null;
@@ -61,6 +60,17 @@ interface AppState {
   cameraFacing: "user" | "environment";
   cameraTimerSec: 0 | 3;
 }
+
+const ICONS = {
+  brand: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="12" cy="10.5" r="2.6"/><path d="M7.5 17.5a4.5 4.5 0 0 1 9 0"/></svg>`,
+  lock: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
+  camera: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`,
+  upload: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  drop: `<svg class="icon icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  sparkle: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>`,
+  download: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+  printer: `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>`,
+};
 
 const SSG_SLUG = typeof window !== "undefined" ? window.__VISASPEC_SLUG__ : undefined;
 
@@ -101,8 +111,8 @@ const state: AppState = {
   bgBusy: false,
   autoFixBusy: false,
   showGuides: true,
-  watermarkPreview: false,
-  aiStatus: "Tip: Snap a live photo with the camera guide or upload a selfie — zero uploads, runs 100% locally.",
+  compareOriginal: false,
+  aiStatus: "",
   aiBusy: false,
   digitalBytes: null,
   digitalSizeKb: 0,
@@ -132,6 +142,9 @@ function getRelativeSpecHref(slug: string): string {
 }
 
 function getActiveSource(): HTMLImageElement | HTMLCanvasElement | null {
+  if (state.compareOriginal && state.image) {
+    return state.image;
+  }
   if (state.bgEnabled && state.cutoutCanvas) {
     return state.cutoutCanvas;
   }
@@ -148,14 +161,40 @@ function getActiveBgLabel(): string {
   return hit ? hit.label : state.bgColorOverride;
 }
 
+function syncStudioVisibility(): void {
+  const hasImage = Boolean(state.image);
+  const stage = document.getElementById("canvas-stage");
+  const dropEmpty = document.getElementById("drop-empty");
+  const previewCanvas = document.getElementById("preview-canvas");
+  const aiBar = document.getElementById("ai-bar");
+  const aiStatus = document.getElementById("ai-status");
+  const studioControls = document.getElementById("studio-controls");
+  const exportPanel = document.getElementById("export-box");
+  const compareBtn = document.getElementById("compare-original-btn");
+  const uploadLabel = document.getElementById("upload-btn-text");
+
+  stage?.classList.toggle("empty-stage", !hasImage);
+  if (dropEmpty) dropEmpty.hidden = hasImage;
+  if (previewCanvas) previewCanvas.hidden = !hasImage;
+  if (aiBar) aiBar.hidden = !hasImage;
+  if (aiStatus) aiStatus.hidden = !state.aiStatus;
+  if (studioControls) studioControls.hidden = !hasImage;
+  if (exportPanel) exportPanel.hidden = !hasImage;
+  if (compareBtn) compareBtn.hidden = !(state.bgEnabled && state.cutoutCanvas);
+  if (uploadLabel) uploadLabel.textContent = hasImage ? "Replace Photo" : "Upload Photo";
+}
+
 /**
- * Fast <4ms preview redraw used during touch drag & slider input for 60 FPS mobile feel.
+ * Fast <4ms preview redraw used during drag & slider input for 60 FPS mobile feel.
  */
 function renderPreviewOnly(): void {
+  syncStudioVisibility();
   const previewCanvas = document.getElementById("preview-canvas") as HTMLCanvasElement | null;
-  if (!previewCanvas) return;
+  if (!previewCanvas || !state.image) return;
 
   const source = getActiveSource();
+  if (!source) return;
+
   const bgColor = getActiveBgColor();
   const spec = state.spec;
   const maxW = 360;
@@ -169,22 +208,10 @@ function renderPreviewOnly(): void {
   }
   const ctx = previewCanvas.getContext("2d")!;
 
-  if (source) {
-    drawCroppedPhoto(ctx, source, cw, ch, state.crop, bgColor);
-    if (state.watermarkPreview) {
-      drawWatermark(ctx, cw, ch);
-    }
-    if (state.showGuides) {
-      drawBiometricOverlay(ctx, cw, ch, spec);
-    }
-  } else {
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, cw, ch);
+  const drawCrop = state.compareOriginal ? DEFAULT_CROP : state.crop;
+  drawCroppedPhoto(ctx, source, cw, ch, drawCrop, bgColor);
+  if (state.showGuides && !state.compareOriginal) {
     drawBiometricOverlay(ctx, cw, ch, spec);
-    ctx.fillStyle = "#6b7280";
-    ctx.font = "600 13px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("Tap Take Photo, Upload, or Try Sample", cw / 2, ch - 26);
   }
 }
 
@@ -193,15 +220,14 @@ function rebuildExports(): void {
     window.clearTimeout(exportTimer);
     exportTimer = null;
   }
-  const source = getActiveSource();
+  const exportSource =
+    state.bgEnabled && state.cutoutCanvas ? state.cutoutCanvas : state.image;
   const bgColor = getActiveBgColor();
   const spec = state.spec;
   const specWithBg: DocumentSpec = { ...spec, bgColor };
 
-  if (source) {
-    const singleCanvas = renderSinglePhotoCanvas(source, state.crop, specWithBg, {
-      watermark: state.watermarkPreview,
-    });
+  if (exportSource) {
+    const singleCanvas = renderSinglePhotoCanvas(exportSource, state.crop, specWithBg);
     const encoded = encodeJpegWithinBounds(singleCanvas, {
       minKb: spec.minKb,
       maxKb: spec.maxKb,
@@ -211,8 +237,7 @@ function rebuildExports(): void {
     state.digitalSizeKb = encoded.sizeKb;
     state.quality = measureCanvasQuality(singleCanvas);
 
-    const sheet = renderPrintSheetCanvas(source, state.crop, specWithBg, {
-      watermark: state.watermarkPreview,
+    const sheet = renderPrintSheetCanvas(exportSource, state.crop, specWithBg, {
       packMode: state.packMode,
     });
     state.sheetBytes = sheet.bytes;
@@ -259,45 +284,45 @@ function renderBgControls(): void {
     host.hidden = true;
     return;
   }
-  host.hidden = false;
   const hasMask = Boolean(state.cutoutCanvas);
+  if (!hasMask) {
+    host.hidden = true;
+    return;
+  }
+  host.hidden = false;
   host.innerHTML = `
     <div class="bg-controls-head">
       <label class="guide-toggle">
-        <input type="checkbox" id="bg-enable-toggle"${state.bgEnabled ? " checked" : ""}${hasMask ? "" : " disabled"} />
-        <span>Use Clean Studio Background${hasMask ? "" : " (run Auto-Fix or Remove BG)"}</span>
+        <input type="checkbox" id="bg-enable-toggle"${state.bgEnabled ? " checked" : ""} />
+        <span>Clean studio background</span>
       </label>
     </div>
-    ${
-      hasMask
-        ? `<div class="bg-controls-row">
-            <div class="bg-group">
-              <span class="bg-label">Edge</span>
-              <div class="seg-group">
-                ${(["tight", "balanced", "soft"] as const)
-                  .map(
-                    (m) =>
-                      `<button type="button" class="seg-btn${state.bgFeather === m ? " active" : ""}" data-feather="${m}">${m[0].toUpperCase()}${m.slice(1)}</button>`,
-                  )
-                  .join("")}
-              </div>
-            </div>
-            <div class="bg-group">
-              <span class="bg-label">Backdrop</span>
-              <div class="swatch-group">
-                ${BG_SWATCHES.map((s) => {
-                  const active = state.bgColorOverride === s.color;
-                  const swatchHex = s.color ?? state.spec.bgColor;
-                  return `<button type="button" class="swatch-btn${active ? " active" : ""}" data-bg-swatch="${s.id}" title="${esc(s.label)}">
-                    <span class="swatch-dot" style="background:${swatchHex};"></span>
-                    <span>${esc(s.label)}</span>
-                  </button>`;
-                }).join("")}
-              </div>
-            </div>
-          </div>`
-        : ""
-    }
+    <div class="bg-controls-row">
+      <div class="bg-group">
+        <span class="bg-label">Edge</span>
+        <div class="seg-group">
+          ${(["tight", "balanced", "soft"] as const)
+            .map(
+              (m) =>
+                `<button type="button" class="seg-btn${state.bgFeather === m ? " active" : ""}" data-feather="${m}">${m[0].toUpperCase()}${m.slice(1)}</button>`,
+            )
+            .join("")}
+        </div>
+      </div>
+      <div class="bg-group">
+        <span class="bg-label">Backdrop</span>
+        <div class="swatch-group">
+          ${BG_SWATCHES.map((s) => {
+            const active = state.bgColorOverride === s.color;
+            const swatchHex = s.color ?? state.spec.bgColor;
+            return `<button type="button" class="swatch-btn${active ? " active" : ""}" data-bg-swatch="${s.id}" title="${esc(s.label)}">
+              <span class="swatch-dot" style="background:${swatchHex};"></span>
+              <span>${esc(s.label)}</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>
   `;
 
   host.querySelector<HTMLInputElement>("#bg-enable-toggle")?.addEventListener("change", (ev) => {
@@ -399,9 +424,11 @@ function renderSpecDetails(): void {
 
 function renderComplianceAndExport(): void {
   const summaryHost = document.getElementById("spec-summary-strip");
+  const titleHost = document.getElementById("right-panel-title");
+  const bannerHost = document.getElementById("compliance-banner");
   const checksHost = document.getElementById("compliance-list");
   const exportHost = document.getElementById("export-box");
-  if (!summaryHost || !checksHost || !exportHost) return;
+  if (!summaryHost || !titleHost || !bannerHost || !checksHost || !exportHost) return;
 
   const spec = state.spec;
   const safeLayout = computePrintSheetLayout(spec, 6, 4, 300, "safe_bleed");
@@ -415,48 +442,87 @@ function renderComplianceAndExport(): void {
         : "300 DPI";
 
   summaryHost.innerHTML = `
-    <div class="stat-box"><small>Print</small><strong>${esc(spec.sizeLabel)}</strong></div>
+    <div class="stat-box"><small>Print Size</small><strong>${esc(spec.sizeLabel)}</strong></div>
     <div class="stat-box"><small>Digital</small><strong>${spec.digitalWidthPx}×${spec.digitalHeightPx}px</strong></div>
     <div class="stat-box"><small>4×6" Sheet</small><strong>${activeLayout.count}× (${state.packMode === "safe_bleed" ? "Safe" : "Max"})</strong></div>
-    <div class="stat-box"><small>Cap</small><strong>${esc(capLabel)}</strong></div>
+    <div class="stat-box"><small>File Cap</small><strong>${esc(capLabel)}</strong></div>
   `;
 
-  if (state.image) {
-    const checks = evaluateCompliance({
-      crop: state.crop,
-      imgW: state.image.naturalWidth || state.image.width,
-      imgH: state.image.naturalHeight || state.image.height,
-      spec,
-      landmarks: state.landmarks,
-      estimatedKb: state.digitalSizeKb,
-      bgRemoved: state.bgEnabled && Boolean(state.cutoutCanvas),
-      bgColorLabel: getActiveBgLabel(),
-      quality: state.quality,
-    });
-    checksHost.innerHTML = checks
-      .map(
-        (c) => `
-          <div class="check-row" data-status="${c.status}">
-            <span class="check-dot" aria-hidden="true">${c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "×"}</span>
-            <div>
-              <strong>${esc(c.label)}</strong>
-              <p>${esc(c.detail)}</p>
-            </div>
-          </div>
-        `,
-      )
-      .join("");
-  } else {
+  if (!state.image) {
+    titleHost.textContent = "How It Works";
+    bannerHost.hidden = true;
     checksHost.innerHTML = `
-      <div class="check-row" data-status="warn">
-        <span class="check-dot" aria-hidden="true">!</span>
-        <div>
-          <strong>Waiting for a photo</strong>
-          <p>Tap <strong>Take Photo (Camera)</strong> for live biometric framing, upload a selfie, or click <strong>Try Sample</strong>.</p>
-        </div>
-      </div>
+      <ol class="how-steps">
+        <li class="how-step">
+          <span class="how-num">1</span>
+          <div>
+            <strong>Upload or snap a portrait</strong>
+            <span>Face a bright window evenly, neutral expression, no glasses. Runs strictly in your browser.</span>
+          </div>
+        </li>
+        <li class="how-step">
+          <span class="how-num">2</span>
+          <div>
+            <strong>Tap 1-Tap Auto-Fix (AI)</strong>
+            <span>Straightens tilt, frames crown-to-chin, swaps messy walls for a clean studio backdrop, and verifies pose &amp; expression.</span>
+          </div>
+        </li>
+        <li class="how-step">
+          <span class="how-num">3</span>
+          <div>
+            <strong>Download digital &amp; 4×6" print</strong>
+            <span>Exports an exact 300-DPI JPEG for portals plus a printable 4×6" sheet for ~$0.19–$0.39 at CVS, Walgreens, or Costco.</span>
+          </div>
+        </li>
+      </ol>
     `;
+    exportHost.hidden = true;
+    exportHost.innerHTML = "";
+    return;
   }
+
+  titleHost.textContent = "Live Compliance Check";
+  exportHost.hidden = false;
+
+  const checks = evaluateCompliance({
+    crop: state.crop,
+    imgW: state.image.naturalWidth || state.image.width,
+    imgH: state.image.naturalHeight || state.image.height,
+    spec,
+    landmarks: state.landmarks,
+    estimatedKb: state.digitalSizeKb,
+    bgRemoved: state.bgEnabled && Boolean(state.cutoutCanvas),
+    bgColorLabel: getActiveBgLabel(),
+    quality: state.quality,
+  });
+
+  const failCount = checks.filter((c) => c.status === "fail").length;
+  const warnCount = checks.filter((c) => c.status === "warn").length;
+  bannerHost.hidden = false;
+  if (failCount > 0) {
+    bannerHost.dataset.state = "fail";
+    bannerHost.textContent = `${failCount} critical issue${failCount === 1 ? "" : "s"} to fix before exporting`;
+  } else if (warnCount > 0) {
+    bannerHost.dataset.state = "warn";
+    bannerHost.textContent = `${warnCount} item${warnCount === 1 ? "" : "s"} to review · ${checks.length - warnCount}/${checks.length} passed`;
+  } else {
+    bannerHost.dataset.state = "pass";
+    bannerHost.textContent = `All ${checks.length} checks passed — ready to export`;
+  }
+
+  checksHost.innerHTML = checks
+    .map(
+      (c) => `
+        <div class="check-row" data-status="${c.status}">
+          <span class="check-dot" aria-hidden="true">${c.status === "pass" ? "✓" : c.status === "warn" ? "!" : "×"}</span>
+          <div>
+            <strong>${esc(c.label)}</strong>
+            <p>${esc(c.detail)}</p>
+          </div>
+        </div>
+      `,
+    )
+    .join("");
 
   const ready = Boolean(state.digitalBytes);
   exportHost.innerHTML = `
@@ -473,25 +539,23 @@ function renderComplianceAndExport(): void {
       <small class="pack-hint">
         ${
           state.packMode === "safe_bleed"
-            ? "Safe Bleed leaves ≥ 0.2\" border so CVS/Walgreens/Costco borderless overscan won't clip your photo undersized."
-            : "Max Pack fills edge-to-edge — print strictly at 100% scale / \"No Crop\" or edges may be trimmed."
+            ? "Safe Bleed leaves ≥ 0.2\" border so borderless kiosk printers won't trim your photo undersized."
+            : "Max Pack fills the full sheet — print strictly at 100% scale / \"No Crop\"."
         }
       </small>
     </div>
 
     <div class="export-status">
-      ${
-        ready
-          ? `<strong>Ready locally (300 DPI JFIF):</strong> Digital <code>${state.digitalSizeKb.toFixed(0)} KB</code> · 4×6" sheet <code>${state.sheetCount}× photos</code>`
-          : `Load or snap a photo to unlock instant local 300-DPI exports.`
-      }
+      <strong>Ready (300 DPI):</strong> Digital <code>${state.digitalSizeKb.toFixed(0)} KB</code> · 4×6" sheet <code>${state.sheetCount}× photos</code>
     </div>
     <div class="export-btns">
       <button type="button" class="btn btn-primary" id="dl-digital-btn"${ready ? "" : " disabled"}>
-        Download Digital Photo (JPG · 300 DPI)
+        ${ICONS.download}
+        <span>Download Digital Photo (JPG)</span>
       </button>
       <button type="button" class="btn btn-dark" id="dl-sheet-btn"${ready ? "" : " disabled"}>
-        Download 4×6" Print Sheet (${state.sheetCount}× Photos)
+        ${ICONS.printer}
+        <span>Download 4×6" Print Sheet (${state.sheetCount}×)</span>
       </button>
     </div>
     ${
@@ -502,12 +566,9 @@ function renderComplianceAndExport(): void {
           </div>`
         : ""
     }
-    <label class="wm-toggle">
-      <input type="checkbox" id="wm-toggle-input"${state.watermarkPreview ? " checked" : ""} />
-      <span>Preview watermark (future $4.99 paid-export demo)</span>
-    </label>
     <p class="privacy-note">
-      No hidden $5.95 guarantee upsells. Verify in DevTools Network tab: <strong>0 photo bytes uploaded</strong>.
+      ${ICONS.lock}
+      <span><strong>100% free &amp; private</strong> — all AI processing happens locally on your device. Zero photo uploads.</span>
     </p>
   `;
 
@@ -527,21 +588,27 @@ function renderComplianceAndExport(): void {
     if (!state.sheetBytes) return;
     downloadJpegBytes(state.sheetBytes, `visaspec-${spec.slug}-4x6-${state.packMode}.jpg`);
   });
-  exportHost.querySelector<HTMLInputElement>("#wm-toggle-input")?.addEventListener("change", (ev) => {
-    state.watermarkPreview = (ev.target as HTMLInputElement).checked;
-    refreshAllImmediate();
-  });
 }
 
 function syncSliders(): void {
   const z = document.getElementById("zoom-slider") as HTMLInputElement | null;
   const r = document.getElementById("rot-slider") as HTMLInputElement | null;
+  const e = document.getElementById("exp-slider") as HTMLInputElement | null;
+  const w = document.getElementById("warm-slider") as HTMLInputElement | null;
   const zv = document.getElementById("zoom-val");
   const rv = document.getElementById("rot-val");
+  const ev = document.getElementById("exp-val");
+  const wv = document.getElementById("warm-val");
+  const exp = state.crop.exposure ?? 0;
+  const warm = state.crop.warmth ?? 0;
   if (z) z.value = String(state.crop.zoom);
   if (r) r.value = String(state.crop.rotationDeg);
+  if (e) e.value = String(exp);
+  if (w) w.value = String(warm);
   if (zv) zv.textContent = `${state.crop.zoom.toFixed(2)}×`;
   if (rv) rv.textContent = `${state.crop.rotationDeg.toFixed(1)}°`;
+  if (ev) ev.textContent = `${exp > 0 ? "+" : ""}${exp}%`;
+  if (wv) wv.textContent = `${warm > 0 ? "+" : ""}${warm}`;
 }
 
 function syncActionButtons(): void {
@@ -549,24 +616,27 @@ function syncActionButtons(): void {
   const autoFixBtn = document.getElementById("auto-fix-btn") as HTMLButtonElement | null;
   if (autoFixBtn) {
     autoFixBtn.disabled = busyAny || !state.image;
-    autoFixBtn.textContent = state.autoFixBusy ? "Auto-fixing…" : "1-Tap Auto-Fix (AI)";
+    autoFixBtn.innerHTML = `${ICONS.sparkle}<span>${state.autoFixBusy ? "Auto-fixing…" : "1-Tap Auto-Fix (AI)"}</span>`;
   }
   const alignBtn = document.getElementById("ai-align-btn") as HTMLButtonElement | null;
   if (alignBtn) {
     alignBtn.disabled = busyAny || !state.image;
-    alignBtn.textContent = state.aiBusy ? "Aligning…" : "Align Only";
+    alignBtn.textContent = state.aiBusy ? "Aligning…" : "Align";
   }
   const bgBtn = document.getElementById("ai-bg-btn") as HTMLButtonElement | null;
   if (bgBtn) {
     bgBtn.disabled = busyAny || !state.image;
-    bgBtn.textContent = state.bgBusy ? "Removing BG…" : state.cutoutCanvas ? "Re-run BG" : "BG Only";
+    bgBtn.textContent = state.bgBusy ? "Removing…" : state.cutoutCanvas ? "Re-run BG" : "Remove BG";
   }
 }
 
 function setStatusText(msg: string): void {
   state.aiStatus = msg;
   const el = document.getElementById("ai-status");
-  if (el) el.textContent = msg;
+  if (el) {
+    el.textContent = msg;
+    el.hidden = !msg;
+  }
 }
 
 async function runAutoAlign(internal = false): Promise<{ landmarks: FaceLandmarksSummary | null; error?: string }> {
@@ -594,7 +664,11 @@ async function runAutoAlign(internal = false): Promise<{ landmarks: FaceLandmark
   state.landmarks = res.landmarks;
   const imgW = state.image.naturalWidth || state.image.width;
   const imgH = state.image.naturalHeight || state.image.height;
-  state.crop = computeAutoCropFromLandmarks(res.landmarks, imgW, imgH, state.spec);
+  state.crop = {
+    ...computeAutoCropFromLandmarks(res.landmarks, imgW, imgH, state.spec),
+    exposure: state.crop.exposure ?? 0,
+    warmth: state.crop.warmth ?? 0,
+  };
   syncSliders();
   if (!internal) {
     setStatusText("Face aligned! Fine-tune by dragging or adjusting sliders if needed.");
@@ -607,7 +681,7 @@ async function runAutoAlign(internal = false): Promise<{ landmarks: FaceLandmark
 async function runRemoveBackground(internal = false): Promise<{ ok: boolean; error?: string }> {
   if (!state.image || (!internal && state.bgBusy)) return { ok: false };
   state.bgBusy = true;
-  setStatusText("Running on-device MediaPipe Portrait Segmenter (first run caches model)…");
+  setStatusText("Running on-device Portrait Segmenter (first run caches model)…");
   syncActionButtons();
 
   const res = await segmentPortraitForeground(state.image, state.landmarks);
@@ -633,7 +707,7 @@ async function runRemoveBackground(internal = false): Promise<{ ok: boolean; err
   );
   state.bgEnabled = true;
   if (!internal) {
-    setStatusText(`Clean studio backdrop applied locally (${res.mask.modelName})!`);
+    setStatusText("Clean studio backdrop applied locally!");
     refreshAllImmediate();
   }
   syncActionButtons();
@@ -677,13 +751,32 @@ function handleNewImage(img: HTMLImageElement, label: string): void {
   state.portraitMask = null;
   state.cutoutCanvas = null;
   state.bgEnabled = false;
+  state.compareOriginal = false;
   state.crop = { ...DEFAULT_CROP };
   syncSliders();
   setStatusText(
-    `Loaded ${label} (${img.naturalWidth || img.width}×${img.naturalHeight || img.height} px) locally. Tap 1-Tap Auto-Fix (AI) or drag to frame.`,
+    `Loaded ${label} (${img.naturalWidth || img.width}×${img.naturalHeight || img.height} px) locally. Tap 1-Tap Auto-Fix (AI) to align and clean the background.`,
   );
   syncActionButtons();
   refreshAllImmediate();
+}
+
+function loadImageFile(file: File): void {
+  if (!file.type.startsWith("image/")) {
+    setStatusText("Please select a JPEG, PNG, or WebP image file.");
+    return;
+  }
+  const objectUrl = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(objectUrl);
+    handleNewImage(img, file.name);
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(objectUrl);
+    setStatusText("Could not read that image file. Try a JPEG or PNG.");
+  };
+  img.src = objectUrl;
 }
 
 /* ---------- Live Camera Capture Modal ---------- */
@@ -751,7 +844,9 @@ async function startCameraStream(): Promise<void> {
     video.classList.toggle("mirrored", state.cameraFacing === "user");
     await video.play();
     drawCameraGuideOverlay();
-    if (statusEl) statusEl.textContent = "Center your face inside the oval, look straight ahead, and tap Capture.";
+    if (statusEl) {
+      statusEl.textContent = "Center your face inside the oval, look straight ahead, and tap Capture.";
+    }
   } catch {
     if (statusEl) {
       statusEl.textContent = "Camera permission denied or unavailable. Close and use Upload Photo instead.";
@@ -813,11 +908,13 @@ function renderShell(root: HTMLElement): void {
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-inner">
-        <a class="brand" href="${SSG_SLUG ? "../" : "./"}">
-          <span class="brand-mark">VS</span>
-          <span>VisaSpec</span>
-        </a>
-        <span class="privacy-badge">100% On-Device · Zero Upload</span>
+        <div class="brand-group">
+          <a class="brand" href="${SSG_SLUG ? "../" : "./"}">
+            <span class="brand-mark">${ICONS.brand}</span>
+            <span>VisaSpec</span>
+          </a>
+          <span class="privacy-badge">${ICONS.lock}<span>On-Device · Zero Upload</span></span>
+        </div>
         <select id="spec-select" class="spec-select" aria-label="Choose document specification">
           ${DOCUMENT_SPECS.map(
             (s) =>
@@ -831,63 +928,100 @@ function renderShell(root: HTMLElement): void {
       <section class="hero">
         <h1 id="page-heading">${esc(state.spec.flag)} ${esc(state.spec.documentName)} Formatter</h1>
         <p class="hero-sub">
-          Take a guided live photo or upload a selfie — auto-align, clean the background, and export a <strong>300-DPI ${esc(state.spec.sizeLabel)}</strong> JPEG + <strong>4×6" print sheet</strong> locally.
+          Free, private passport &amp; visa photos that never leave your device. Auto-align, remove messy backgrounds, check compliance, and export a <strong>300-DPI ${esc(state.spec.sizeLabel)}</strong> JPEG + <strong>4×6" print sheet</strong>.
         </p>
       </section>
 
       <section class="studio-grid">
+        <div class="studio-left-col">
         <div class="panel studio-left">
           <div class="upload-bar">
-            <button type="button" class="btn btn-primary" id="open-camera-btn">Take Photo (Camera)</button>
-            <label class="btn file-btn">
-              Upload Photo
+            <label class="btn btn-primary file-btn">
+              ${ICONS.upload}
+              <span id="upload-btn-text">Upload Photo</span>
               <input id="file-input" type="file" accept="image/*" hidden />
             </label>
-            <button type="button" class="btn btn-quiet-pill" id="sample-btn">Try Sample</button>
+            <button type="button" class="btn" id="open-camera-btn">
+              ${ICONS.camera}
+              <span>Take Photo</span>
+            </button>
           </div>
 
-          <div class="ai-bar">
-            <button type="button" class="btn btn-teal btn-autofix" id="auto-fix-btn" disabled>1-Tap Auto-Fix (AI)</button>
-            <button type="button" class="btn btn-quiet" id="ai-align-btn" disabled>Align Only</button>
-            <button type="button" class="btn btn-quiet" id="ai-bg-btn" disabled>BG Only</button>
+          <div class="ai-bar" id="ai-bar" hidden>
+            <button type="button" class="btn btn-teal btn-autofix" id="auto-fix-btn" disabled>
+              ${ICONS.sparkle}
+              <span>1-Tap Auto-Fix (AI)</span>
+            </button>
+            <button type="button" class="btn btn-quiet" id="ai-align-btn" disabled>Align</button>
+            <button type="button" class="btn btn-quiet" id="ai-bg-btn" disabled>Remove BG</button>
           </div>
 
-          <p id="ai-status" class="ai-status">${esc(state.aiStatus)}</p>
+          <p id="ai-status" class="ai-status" hidden></p>
 
-          <div class="canvas-stage">
-            <canvas id="preview-canvas" class="preview-canvas"></canvas>
+          <div id="canvas-stage" class="canvas-stage empty-stage">
+            <div id="drop-empty" class="drop-empty">
+              <span class="drop-icon-circle">${ICONS.drop}</span>
+              <strong>Drop your selfie here</strong>
+              <p>Or tap Upload Photo / Take Photo above. Processed 100% locally in your browser.</p>
+              <button type="button" class="btn-link" id="sample-btn">Try sample portrait</button>
+              <div class="drop-tips">
+                <span class="drop-tip-pill">Face a window</span>
+                <span class="drop-tip-pill">Neutral expression</span>
+                <span class="drop-tip-pill">No glasses</span>
+              </div>
+            </div>
+            <canvas id="preview-canvas" class="preview-canvas" hidden></canvas>
           </div>
 
-          <div id="bg-controls" class="bg-controls" hidden></div>
+          <div id="studio-controls" class="studio-controls" hidden>
+            <div id="bg-controls" class="bg-controls" hidden></div>
 
-          <div class="controls-grid">
-            <label class="slider-row">
-              <span>Zoom <strong id="zoom-val">1.00×</strong></span>
-              <input id="zoom-slider" type="range" min="0.8" max="3" step="0.01" value="1" />
-            </label>
-            <label class="slider-row">
-              <span>Straighten <strong id="rot-val">0.0°</strong></span>
-              <input id="rot-slider" type="range" min="-15" max="15" step="0.5" value="0" />
-            </label>
-          </div>
+            <div class="tune-section">
+              <div class="tune-head">
+                <span class="bg-label">Fine-Tune Framing &amp; Light</span>
+                <button type="button" class="btn btn-quiet" id="reset-crop-btn">Reset</button>
+              </div>
+              <div class="controls-grid">
+                <label class="slider-row">
+                  <span class="slider-row-top"><span>Zoom</span><strong id="zoom-val">1.00×</strong></span>
+                  <input id="zoom-slider" type="range" min="0.8" max="3" step="0.01" value="1" />
+                </label>
+                <label class="slider-row">
+                  <span class="slider-row-top"><span>Straighten</span><strong id="rot-val">0.0°</strong></span>
+                  <input id="rot-slider" type="range" min="-15" max="15" step="0.5" value="0" />
+                </label>
+                <label class="slider-row">
+                  <span class="slider-row-top"><span>Exposure</span><strong id="exp-val">0%</strong></span>
+                  <input id="exp-slider" type="range" min="-15" max="25" step="1" value="0" />
+                </label>
+                <label class="slider-row">
+                  <span class="slider-row-top"><span>Warmth</span><strong id="warm-val">0</strong></span>
+                  <input id="warm-slider" type="range" min="-15" max="20" step="1" value="0" />
+                </label>
+              </div>
+            </div>
 
-          <div class="stage-footer">
-            <label class="guide-toggle">
-              <input id="guides-toggle" type="checkbox" checked />
-              <span>Show biometric guide oval</span>
-            </label>
-            <button type="button" class="btn btn-quiet" id="reset-crop-btn">Reset crop</button>
+            <div class="stage-footer">
+              <label class="guide-toggle">
+                <input id="guides-toggle" type="checkbox" checked />
+                <span>Show biometric guide oval</span>
+              </label>
+              <button type="button" class="btn btn-quiet compare-btn" id="compare-original-btn" hidden>
+                Hold to Compare
+              </button>
+            </div>
           </div>
+        </div>
+        <div class="panel export-panel" id="export-box" hidden></div>
         </div>
 
         <div class="studio-right">
           <div class="panel">
             <div id="spec-summary-strip" class="summary-strip"></div>
-            <h2 class="panel-title">Live Compliance Check</h2>
+            <h2 class="panel-title" id="right-panel-title">How It Works</h2>
+            <div id="compliance-banner" class="compliance-banner" hidden></div>
             <div id="compliance-list" class="compliance-list"></div>
           </div>
-
-          <div class="panel" id="export-box"></div>
         </div>
       </section>
 
@@ -915,7 +1049,7 @@ function renderShell(root: HTMLElement): void {
     </div>
 
     <footer class="container footer">
-      <strong>VisaSpec</strong> — Privacy-first passport &amp; visa photo formatter. All capture, alignment, background removal, and 300-DPI JFIF encoding run 100% locally inside your browser. Double-check current embassy rules before submitting official applications.
+      <strong>VisaSpec</strong> — Privacy-first passport &amp; visa photo formatter. All capture, alignment, background removal, and 300-DPI encoding run 100% locally inside your browser. Double-check current embassy rules before submitting official applications.
     </footer>
   `;
 
@@ -929,12 +1063,16 @@ function renderShell(root: HTMLElement): void {
     const h1 = document.getElementById("page-heading");
     if (h1) h1.textContent = `${next.flag} ${next.documentName} Formatter`;
     if (state.landmarks && state.image) {
-      state.crop = computeAutoCropFromLandmarks(
-        state.landmarks,
-        state.image.naturalWidth || state.image.width,
-        state.image.naturalHeight || state.image.height,
-        next,
-      );
+      state.crop = {
+        ...computeAutoCropFromLandmarks(
+          state.landmarks,
+          state.image.naturalWidth || state.image.width,
+          state.image.naturalHeight || state.image.height,
+          next,
+        ),
+        exposure: state.crop.exposure ?? 0,
+        warmth: state.crop.warmth ?? 0,
+      };
       syncSliders();
     }
     if (!SSG_SLUG && typeof window !== "undefined") {
@@ -966,27 +1104,39 @@ function renderShell(root: HTMLElement): void {
     }
   });
 
-  // File upload
-  root.querySelector<HTMLInputElement>("#file-input")?.addEventListener("change", (ev) => {
+  // File upload + drag-and-drop stage
+  const fileInput = root.querySelector<HTMLInputElement>("#file-input")!;
+  fileInput.addEventListener("change", (ev) => {
     const file = (ev.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      handleNewImage(img, file.name);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      setStatusText("Could not read that image file. Try a JPEG or PNG.");
-    };
-    img.src = objectUrl;
+    if (file) loadImageFile(file);
+  });
+
+  const stage = root.querySelector<HTMLDivElement>("#canvas-stage")!;
+  stage.addEventListener("click", (ev) => {
+    if (state.image) return;
+    if ((ev.target as HTMLElement).closest("#sample-btn")) return;
+    fileInput.click();
+  });
+  stage.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    stage.classList.add("drag-over");
+  });
+  stage.addEventListener("dragleave", () => {
+    stage.classList.remove("drag-over");
+  });
+  stage.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    stage.classList.remove("drag-over");
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) loadImageFile(file);
   });
 
   // Sample portrait
-  root.querySelector("#sample-btn")?.addEventListener("click", async () => {
+  root.querySelector("#sample-btn")?.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
     const sample = await createSamplePortraitImage();
-    handleNewImage(sample, "Sample Studio Portrait (use a real selfie to test AI accuracy)");
+    handleNewImage(sample, "Sample portrait");
+    setStatusText("Sample portrait loaded — run 1-Tap Auto-Fix or upload your own photo.");
   });
 
   // AI buttons
@@ -1000,6 +1150,25 @@ function renderShell(root: HTMLElement): void {
     void runRemoveBackground(false);
   });
 
+  // Hold to compare original
+  const compareBtn = root.querySelector<HTMLButtonElement>("#compare-original-btn")!;
+  const startCompare = () => {
+    if (!state.cutoutCanvas) return;
+    state.compareOriginal = true;
+    compareBtn.classList.add("comparing");
+    renderPreviewOnly();
+  };
+  const stopCompare = () => {
+    if (!state.compareOriginal) return;
+    state.compareOriginal = false;
+    compareBtn.classList.remove("comparing");
+    renderPreviewOnly();
+  };
+  compareBtn.addEventListener("pointerdown", startCompare);
+  compareBtn.addEventListener("pointerup", stopCompare);
+  compareBtn.addEventListener("pointerleave", stopCompare);
+  compareBtn.addEventListener("pointercancel", stopCompare);
+
   // 60 FPS sliders with debounced export rebuild
   root.querySelector<HTMLInputElement>("#zoom-slider")?.addEventListener("input", (ev) => {
     state.crop.zoom = Number((ev.target as HTMLInputElement).value);
@@ -1009,6 +1178,18 @@ function renderShell(root: HTMLElement): void {
   });
   root.querySelector<HTMLInputElement>("#rot-slider")?.addEventListener("input", (ev) => {
     state.crop.rotationDeg = Number((ev.target as HTMLInputElement).value);
+    syncSliders();
+    renderPreviewOnly();
+    scheduleExportRebuild(240);
+  });
+  root.querySelector<HTMLInputElement>("#exp-slider")?.addEventListener("input", (ev) => {
+    state.crop.exposure = Number((ev.target as HTMLInputElement).value);
+    syncSliders();
+    renderPreviewOnly();
+    scheduleExportRebuild(240);
+  });
+  root.querySelector<HTMLInputElement>("#warm-slider")?.addEventListener("input", (ev) => {
+    state.crop.warmth = Number((ev.target as HTMLInputElement).value);
     syncSliders();
     renderPreviewOnly();
     scheduleExportRebuild(240);
@@ -1032,7 +1213,7 @@ function renderShell(root: HTMLElement): void {
   let lastY = 0;
 
   canvas.addEventListener("pointerdown", (ev) => {
-    if (!state.image) return;
+    if (!state.image || state.compareOriginal) return;
     dragging = true;
     lastX = ev.clientX;
     lastY = ev.clientY;

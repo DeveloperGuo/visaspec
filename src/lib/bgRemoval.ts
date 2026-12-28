@@ -208,7 +208,8 @@ export function decontaminateAlphaEdges(
   for (let i = 0; i < rgba.length; i += 4) {
     const a = rgba[i + 3];
     if (a > 8 && a < 235) {
-      const blend = (1 - a / 255) * 0.45;
+      const strength = a < 210 ? 0.72 : 0.45;
+      const blend = (1 - a / 255) * strength;
       rgba[i] = Math.round(rgba[i] * (1 - blend) + br * blend);
       rgba[i + 1] = Math.round(rgba[i + 1] * (1 - blend) + bg * blend);
       rgba[i + 2] = Math.round(rgba[i + 2] * (1 - blend) + bb * blend);

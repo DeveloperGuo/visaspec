@@ -1,5 +1,5 @@
 import { FaceLandmarker } from "@mediapipe/tasks-vision";
-import type { FaceLandmarksSummary } from "./biometrics";
+import type { FaceExpressionSummary, FaceLandmarksSummary, FacePoseSummary } from "./biometrics";
 import { getModelUrl, loadVisionFileset } from "./visionRuntime";
 
 export interface FaceDetectResult {
@@ -21,6 +21,8 @@ async function createWithDelegate(
     baseOptions: { modelAssetPath, delegate },
     runningMode: "IMAGE",
     numFaces: 1,
+    outputFaceBlendshapes: true,
+    outputFacialTransformationMatrixes: true,
   });
 }
 
@@ -48,6 +50,49 @@ async function getFaceLandmarker(): Promise<FaceLandmarker> {
   return landmarkerPromise;
 }
 
+function extractExpression(
+  categories?: Array<{ categoryName: string; score: number }>,
+): FaceExpressionSummary | undefined {
+  if (!categories || categories.length === 0) return undefined;
+  const byName = new Map<string, number>();
+  for (const c of categories) {
+    byName.set(c.categoryName, c.score);
+  }
+  const smileScore = Math.max(
+    byName.get("mouthSmileLeft") ?? 0,
+    byName.get("mouthSmileRight") ?? 0,
+  );
+  const jawOpenScore = byName.get("jawOpen") ?? 0;
+  const eyeBlinkScore = Math.max(
+    byName.get("eyeBlinkLeft") ?? 0,
+    byName.get("eyeBlinkRight") ?? 0,
+  );
+  return {
+    smileScore: Number(smileScore.toFixed(3)),
+    jawOpenScore: Number(jawOpenScore.toFixed(3)),
+    eyeBlinkScore: Number(eyeBlinkScore.toFixed(3)),
+  };
+}
+
+function extractHeadPose(data?: ArrayLike<number>): FacePoseSummary | undefined {
+  if (!data || data.length < 16) return undefined;
+  // MediaPipe facialTransformationMatrixes are column-major 4x4 homogeneous transforms.
+  const r02 = Number(data[8]);
+  const r12 = Number(data[9]);
+  const r22 = Number(data[10]);
+  if (!Number.isFinite(r02) || !Number.isFinite(r12) || !Number.isFinite(r22)) {
+    return undefined;
+  }
+  const clamped = Math.max(-1, Math.min(1, -r12));
+  const pitchDeg = (Math.asin(clamped) * 180) / Math.PI;
+  const yawDeg = (Math.atan2(r02, r22) * 180) / Math.PI;
+  if (!Number.isFinite(pitchDeg) || !Number.isFinite(yawDeg)) return undefined;
+  return {
+    yawDeg: Number(yawDeg.toFixed(1)),
+    pitchDeg: Number(pitchDeg.toFixed(1)),
+  };
+}
+
 export async function detectFaceSummary(
   image: HTMLImageElement | HTMLCanvasElement,
 ): Promise<FaceDetectResult> {
@@ -72,7 +117,10 @@ export async function detectFaceSummary(
     const forehead = { x: pts[10].x, y: pts[10].y };
     const chin = { x: pts[152].x, y: pts[152].y };
 
-    return { landmarks: { leftEye, rightEye, forehead, chin } };
+    const expression = extractExpression(result.faceBlendshapes?.[0]?.categories);
+    const pose = extractHeadPose(result.facialTransformationMatrixes?.[0]?.data);
+
+    return { landmarks: { leftEye, rightEye, forehead, chin, pose, expression } };
   } catch (err) {
     return {
       landmarks: null,

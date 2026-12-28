@@ -330,6 +330,9 @@ async function run() {
       const resp = await pageA.goto(`${baseUrl}${item.route}`, { waitUntil: "domcontentloaded" });
       await pageA.waitForSelector("#spec-select", { timeout: 5000 });
       const selected = await pageA.$eval("#spec-select", (el) => el.value);
+      const bodyText = await pageA.evaluate(() => document.body.innerText || "");
+      const hasPrototypeCopy =
+        bodyText.includes("future $4.99") || bodyText.includes("DevTools");
       const ldJson = await pageA.$$eval('script[type="application/ld+json"]', (els) =>
         els.map((e) => {
           try {
@@ -351,9 +354,10 @@ async function run() {
           selected === item.expectedId &&
           hasExpectedType &&
           hasFaqIfCountry &&
+          !hasPrototypeCopy &&
           consoleErrors.length === 0 &&
           pageErrors.length === 0,
-        `${item.route} -> HTTP ${resp?.status()}, spec=${selected}, ld=${types.join("+")}, errs=${consoleErrors.length}/${pageErrors.length}`,
+        `${item.route} -> HTTP ${resp?.status()}, spec=${selected}, ld=${types.join("+")}, proto=${hasPrototypeCopy}, errs=${consoleErrors.length}/${pageErrors.length}`,
         failures,
       );
     }
@@ -473,10 +477,16 @@ async function run() {
       page.on("pageerror", (e) => pageErrors.push(String(e)));
 
       await page.goto(`${baseUrl}${runCfg.route}`, { waitUntil: "domcontentloaded" });
+      if (runCfg.name === "us-passport-clean") {
+        const aiHiddenBefore = await page.$eval("#ai-bar", (e) => e.hidden);
+        assert(aiHiddenBefore, "us-passport-clean: AI bar hidden in empty state", failures);
+        await page.screenshot({ path: path.join(OUT_DIR, "desktop-1280x900-empty.png"), fullPage: true });
+      }
       await page.setInputFiles("#file-input", runCfg.fixture);
       await page.waitForFunction(() => {
         const btn = document.getElementById("auto-fix-btn");
-        return btn && !btn.disabled;
+        const bar = document.getElementById("ai-bar");
+        return bar && !bar.hidden && btn && !btn.disabled;
       }, { timeout: 10000 });
 
       await page.click("#auto-fix-btn");
@@ -505,6 +515,9 @@ async function run() {
       const previewEl = await page.$("#preview-canvas");
       if (previewEl) {
         await previewEl.screenshot({ path: path.join(OUT_DIR, `${runCfg.name}-preview.png`) });
+      }
+      if (runCfg.name === "us-passport-clean") {
+        await page.screenshot({ path: path.join(OUT_DIR, "desktop-1280x900-active.png"), fullPage: true });
       }
 
       // Digital download + binary JPEG audit
@@ -604,6 +617,9 @@ async function run() {
           "Horizontal Centering",
           "Background Uniformity",
           "Digital File Size",
+          "Neutral Expression",
+          "Eyes Open",
+          "Facing Straight Ahead",
         ]) {
           assert(
             byLabel.get(reqLabel)?.status === "pass",
@@ -679,7 +695,7 @@ async function run() {
     pageMob.on("pageerror", (e) => mobPageErrors.push(String(e)));
 
     await pageMob.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded" });
-    await pageMob.waitForSelector("#preview-canvas");
+    await pageMob.waitForSelector("#canvas-stage");
     const overflow = await pageMob.evaluate(() => ({
       scrollW: document.documentElement.scrollWidth,
       innerW: window.innerWidth,
@@ -709,8 +725,8 @@ async function run() {
     const camClosed = !(await pageMob.isVisible("#camera-modal"));
     assert(camVisible && camClosed, `Camera modal opens & closes cleanly (status: ${camStatus})`, failures);
 
-    // Screenshot mobile layout for visual check
-    await pageMob.screenshot({ path: path.join(OUT_DIR, "mobile-390x844.png"), fullPage: true });
+    // Screenshot mobile active layout for visual check
+    await pageMob.screenshot({ path: path.join(OUT_DIR, "mobile-390x844-active.png"), fullPage: true });
     assert(mobPageErrors.length === 0, "Mobile suite 0 uncaught page errors", failures);
     await ctxMob.close();
 

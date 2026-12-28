@@ -36,6 +36,10 @@ export function drawCroppedPhoto(
   const coverScale = getCoverScale(imgW, imgH, targetW, targetH);
   const scale = coverScale * crop.zoom;
 
+  const exposure = crop.exposure ?? 0;
+  const warmth = crop.warmth ?? 0;
+  const hasColorAdj = exposure !== 0 || warmth !== 0;
+
   ctx.save();
   ctx.fillStyle = bgColor;
   ctx.fillRect(0, 0, targetW, targetH);
@@ -45,6 +49,43 @@ export function drawCroppedPhoto(
   ctx.scale(scale, scale);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
+
+  if (hasColorAdj) {
+    const layer = document.createElement("canvas");
+    layer.width = targetW;
+    layer.height = targetH;
+    const lctx = layer.getContext("2d")!;
+    lctx.translate(targetW / 2 + crop.offsetX * targetW, targetH / 2 + crop.offsetY * targetH);
+    lctx.rotate((crop.rotationDeg * Math.PI) / 180);
+    lctx.scale(scale, scale);
+    lctx.imageSmoothingEnabled = true;
+    lctx.imageSmoothingQuality = "high";
+    if ("filter" in lctx && exposure !== 0) {
+      lctx.filter = `brightness(${(1 + exposure / 100).toFixed(3)})`;
+    }
+    lctx.drawImage(img, -imgW / 2, -imgH / 2, imgW, imgH);
+    if ("filter" in lctx) lctx.filter = "none";
+
+    if (warmth !== 0) {
+      // Linear red/blue channel balance applied ONLY to subject pixels (alpha > 0)
+      // so the studio white backdrop stays pure #FFFFFF.
+      const imgData = lctx.getImageData(0, 0, targetW, targetH);
+      const d = imgData.data;
+      const rGain = 1 + warmth * 0.0045;
+      const bGain = 1 - warmth * 0.0045;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        d[i] = Math.min(255, Math.max(0, Math.round(d[i] * rGain)));
+        d[i + 2] = Math.min(255, Math.max(0, Math.round(d[i + 2] * bGain)));
+      }
+      lctx.putImageData(imgData, 0, 0);
+    }
+
+    ctx.restore();
+    ctx.drawImage(layer, 0, 0);
+    return;
+  }
+
   ctx.drawImage(img, -imgW / 2, -imgH / 2, imgW, imgH);
   ctx.restore();
 }

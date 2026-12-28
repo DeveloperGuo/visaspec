@@ -13,6 +13,10 @@ export interface CropTransform {
   offsetY: number;
   /** Rotation in degrees (positive rotates clockwise). */
   rotationDeg: number;
+  /** Linear exposure adjustment percentage (-15 to +25, default 0). */
+  exposure?: number;
+  /** Linear warmth adjustment (-15 cooler to +20 warmer, default 0). */
+  warmth?: number;
 }
 
 export interface Point2D {
@@ -20,11 +24,24 @@ export interface Point2D {
   y: number;
 }
 
+export interface FacePoseSummary {
+  yawDeg: number;
+  pitchDeg: number;
+}
+
+export interface FaceExpressionSummary {
+  smileScore: number;
+  jawOpenScore: number;
+  eyeBlinkScore: number;
+}
+
 export interface FaceLandmarksSummary {
   leftEye: Point2D;
   rightEye: Point2D;
   chin: Point2D;
   forehead: Point2D;
+  pose?: FacePoseSummary;
+  expression?: FaceExpressionSummary;
 }
 
 export interface ComplianceCheck {
@@ -59,6 +76,8 @@ export const DEFAULT_CROP: CropTransform = {
   offsetX: 0,
   offsetY: 0,
   rotationDeg: 0,
+  exposure: 0,
+  warmth: 0,
 };
 
 export function mmToPixels(mm: number, dpi = 300): number {
@@ -160,6 +179,8 @@ export function computeAutoCropFromLandmarks(
       offsetX: Number(Math.max(-1.2, Math.min(1.2, offsetX)).toFixed(4)),
       offsetY: Number(Math.max(-1.2, Math.min(1.2, offsetY)).toFixed(4)),
       rotationDeg: Number(rotationDeg.toFixed(1)),
+      exposure: 0,
+      warmth: 0,
     };
   };
 
@@ -278,12 +299,49 @@ export function evaluateCompliance(opts: {
       status: centered ? "pass" : "warn",
       detail: centered ? "Eyes centered horizontally." : `Off-center by ${metrics.centerOffsetPct.toFixed(0)}% — drag to center.`,
     });
+
+    if (landmarks.pose) {
+      const yawAbs = Math.abs(landmarks.pose.yawDeg);
+      const pitchAbs = Math.abs(landmarks.pose.pitchDeg);
+      const straight = yawAbs <= 10 && pitchAbs <= 12;
+      checks.push({
+        id: "head-pose",
+        label: "Facing Straight Ahead",
+        status: straight ? "pass" : "warn",
+        detail: straight
+          ? `Straight-on pose (yaw ${landmarks.pose.yawDeg.toFixed(0)}°, pitch ${landmarks.pose.pitchDeg.toFixed(0)}°).`
+          : `Head angled slightly (yaw ${landmarks.pose.yawDeg.toFixed(0)}°, pitch ${landmarks.pose.pitchDeg.toFixed(0)}°) — look straight at the lens when retaking.`,
+      });
+    }
+
+    if (landmarks.expression) {
+      const neutral =
+        landmarks.expression.smileScore < 0.35 && landmarks.expression.jawOpenScore < 0.22;
+      checks.push({
+        id: "expression",
+        label: "Neutral Expression",
+        status: neutral ? "pass" : "warn",
+        detail: neutral
+          ? "Neutral, closed-mouth expression."
+          : "Relax your smile and keep your mouth closed for strict passport compliance.",
+      });
+
+      const eyesOpen = landmarks.expression.eyeBlinkScore < 0.45;
+      checks.push({
+        id: "eyes-open",
+        label: "Eyes Open",
+        status: eyesOpen ? "pass" : "warn",
+        detail: eyesOpen
+          ? "Both eyes open and visible."
+          : "Keep both eyes fully open looking directly at the lens.",
+      });
+    }
   } else {
     checks.push({
       id: "manual-guides",
       label: "Biometric Framing",
       status: "warn",
-      detail: `Tap "Auto-Align Face (AI)" or align eyes inside the ${spec.eyeMinPct}–${spec.eyeMaxPct}% band manually.`,
+      detail: `Tap "1-Tap Auto-Fix (AI)" or align eyes inside the ${spec.eyeMinPct}–${spec.eyeMaxPct}% band manually.`,
     });
   }
 
@@ -299,7 +357,7 @@ export function evaluateCompliance(opts: {
       id: "background",
       label: "Background Uniformity",
       status: "warn",
-      detail: `Original wall kept — ensure plain ${spec.bgLabel.toLowerCase()} backdrop or tap Remove Background (AI).`,
+      detail: `Original wall kept — ensure uniform ${spec.bgLabel.toLowerCase()} backdrop or tap 1-Tap Auto-Fix (AI).`,
     });
   }
 
@@ -382,6 +440,13 @@ export function evaluateCompliance(opts: {
       });
     }
   }
+
+  const priority: Record<ComplianceCheck["status"], number> = {
+    fail: 0,
+    warn: 1,
+    pass: 2,
+  };
+  checks.sort((a, b) => priority[a.status] - priority[b.status]);
 
   return checks;
 }

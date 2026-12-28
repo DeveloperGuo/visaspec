@@ -15,6 +15,7 @@ import {
   type BgFeatherMode,
   type PortraitMask,
 } from "./lib/bgRemoval";
+import { runModnetMatting } from "./lib/hdMatting";
 import {
   createSamplePortraitImage,
   drawBiometricOverlay,
@@ -23,10 +24,14 @@ import {
   renderPrintSheetCanvas,
   renderSinglePhotoCanvas,
 } from "./lib/exporter";
-import { detectFaceSummary } from "./lib/faceAlign";
+import { detectFaceSummary, detectLiveVideoFrame } from "./lib/faceAlign";
 import { renderFlagSvg } from "./lib/flags";
 import { downloadJpegBytes } from "./lib/jpegDpi";
-import { measureCanvasQuality, type PhotoQualityMetrics } from "./lib/quality";
+import {
+  computeAutoLightAdjustment,
+  measureCanvasQuality,
+  type PhotoQualityMetrics,
+} from "./lib/quality";
 
 const TIP_URL = (import.meta.env.VITE_TIP_URL as string | undefined)?.trim() || "";
 
@@ -48,6 +53,7 @@ interface AppState {
   bgColorOverride: string | null;
   packMode: PrintPackMode;
   bgBusy: boolean;
+  hdBusy: boolean;
   autoFixBusy: boolean;
   showGuides: boolean;
   compareOriginal: boolean;
@@ -62,6 +68,7 @@ interface AppState {
   cameraOpen: boolean;
   cameraFacing: "user" | "environment";
   cameraTimerSec: 0 | 3;
+  cameraAutoCapture: boolean;
   lastSavedFilename: string;
 }
 
@@ -113,6 +120,7 @@ const state: AppState = {
   bgColorOverride: null,
   packMode: "safe_bleed",
   bgBusy: false,
+  hdBusy: false,
   autoFixBusy: false,
   showGuides: true,
   compareOriginal: false,
@@ -127,12 +135,17 @@ const state: AppState = {
   cameraOpen: false,
   cameraFacing: "user",
   cameraTimerSec: 0,
+  cameraAutoCapture: false,
   lastSavedFilename: "",
 };
 
 let exportTimer: number | null = null;
 let activeStream: MediaStream | null = null;
 let countdownHandle: number | null = null;
+let cameraRafHandle: number | null = null;
+let cameraLastDetectMs = 0;
+let cameraDetectInFlight = false;
+let cameraGreenSinceMs: number | null = null;
 
 function esc(s: string): string {
   return s
@@ -301,6 +314,7 @@ function renderBgControls(): void {
         <input type="checkbox" id="bg-enable-toggle"${state.bgEnabled ? " checked" : ""} />
         <span>Clean studio background</span>
       </label>
+      <button type="button" class="btn btn-quiet" id="hd-bg-btn"${state.hdBusy || state.bgBusy || state.aiBusy || state.autoFixBusy ? " disabled" : ""}>${state.hdBusy ? "Running HD…" : state.portraitMask?.modelName.startsWith("MODNet") ? "Re-run HD (512px)" : "HD Cutout (512px)"}</button>
     </div>
     <div class="bg-controls-row">
       <div class="bg-group">
@@ -333,6 +347,10 @@ function renderBgControls(): void {
   host.querySelector<HTMLInputElement>("#bg-enable-toggle")?.addEventListener("change", (ev) => {
     state.bgEnabled = (ev.target as HTMLInputElement).checked;
     refreshAllImmediate();
+  });
+
+  host.querySelector<HTMLButtonElement>("#hd-bg-btn")?.addEventListener("click", () => {
+    void runHdBackground();
   });
 
   host.querySelectorAll<HTMLButtonElement>("[data-feather]").forEach((btn) => {
@@ -416,15 +434,26 @@ function renderSpecDetails(): void {
     </div>
 
     <div class="panel directory-panel">
-      <h3>All 12 Supported Passport &amp; Visa Formats</h3>
-      <div class="country-links">
+      <div class="directory-head">
+        <h3>All ${DOCUMENT_SPECS.length} Supported Passport &amp; Visa Formats</h3>
+        <input id="country-filter" class="country-filter" type="search" placeholder="Filter country or doc…" aria-label="Filter supported countries and documents" />
+      </div>
+      <div class="country-links" id="country-links">
         ${DOCUMENT_SPECS.map(
           (s) =>
-            `<a class="country-chip${s.id === spec.id ? " active" : ""}" href="${esc(getRelativeSpecHref(s.slug))}">${renderFlagSvg(s.countryCode)} <span>${esc(s.shortLabel)}</span></a>`,
+            `<a class="country-chip${s.id === spec.id ? " active" : ""}" data-search="${esc(`${s.country} ${s.documentName} ${s.shortLabel} ${s.sizeLabel}`.toLowerCase())}" href="${esc(getRelativeSpecHref(s.slug))}">${renderFlagSvg(s.countryCode)} <span>${esc(s.shortLabel)}</span></a>`,
         ).join("")}
       </div>
     </div>
   `;
+
+  host.querySelector<HTMLInputElement>("#country-filter")?.addEventListener("input", (ev) => {
+    const q = (ev.target as HTMLInputElement).value.trim().toLowerCase();
+    host.querySelectorAll<HTMLAnchorElement>("#country-links .country-chip").forEach((chip) => {
+      const hay = chip.dataset.search ?? "";
+      chip.hidden = q.length > 0 && !hay.includes(q);
+    });
+  });
 }
 
 function renderComplianceAndExport(): void {
@@ -629,7 +658,7 @@ function syncSliders(): void {
 }
 
 function syncActionButtons(): void {
-  const busyAny = state.aiBusy || state.bgBusy || state.autoFixBusy;
+  const busyAny = state.aiBusy || state.bgBusy || state.hdBusy || state.autoFixBusy;
   const autoFixBtn = document.getElementById("auto-fix-btn") as HTMLButtonElement | null;
   if (autoFixBtn) {
     autoFixBtn.disabled = busyAny || !state.image;
@@ -644,6 +673,20 @@ function syncActionButtons(): void {
   if (bgBtn) {
     bgBtn.disabled = busyAny || !state.image;
     bgBtn.textContent = state.bgBusy ? "Removing…" : state.cutoutCanvas ? "Re-run BG" : "Remove BG";
+  }
+  const aiHdBtn = document.getElementById("ai-hd-bg-btn") as HTMLButtonElement | null;
+  if (aiHdBtn) {
+    aiHdBtn.disabled = busyAny || !state.image;
+    aiHdBtn.textContent = state.hdBusy ? "HD…" : "HD BG";
+  }
+  const hdBtn = document.getElementById("hd-bg-btn") as HTMLButtonElement | null;
+  if (hdBtn) {
+    hdBtn.disabled = busyAny || !state.image;
+    hdBtn.textContent = state.hdBusy
+      ? "Running HD…"
+      : state.portraitMask?.modelName.startsWith("MODNet")
+        ? "Re-run HD (512px)"
+        : "HD Cutout (512px)";
   }
 }
 
@@ -731,6 +774,38 @@ async function runRemoveBackground(internal = false): Promise<{ ok: boolean; err
   return { ok: true };
 }
 
+async function runHdBackground(): Promise<{ ok: boolean; error?: string }> {
+  if (!state.image || state.hdBusy) return { ok: false };
+  state.hdBusy = true;
+  setStatusText("Running HD Hair Cutout (MODNet 512px locally — first run loads ~6.3 MB model)…");
+  syncActionButtons();
+
+  const res = await runModnetMatting(state.image, state.landmarks);
+  state.hdBusy = false;
+  if (!res.mask) {
+    setStatusText(
+      res.error === "empty_mask"
+        ? "MODNet returned an empty mask — previous cutout kept safely."
+        : `HD cutout error: ${res.error ?? "unknown error"} — previous cutout kept safely.`,
+    );
+    syncActionButtons();
+    return { ok: false, error: res.error };
+  }
+
+  state.portraitMask = res.mask;
+  state.cutoutCanvas = renderCutoutCanvas(
+    state.image,
+    res.mask,
+    state.bgFeather,
+    getActiveBgColor(),
+  );
+  state.bgEnabled = true;
+  setStatusText(`HD hair cutout applied locally (${res.mask.modelName})!`);
+  refreshAllImmediate();
+  syncActionButtons();
+  return { ok: true };
+}
+
 async function runOneTapAutoFix(): Promise<void> {
   if (!state.image || state.autoFixBusy) return;
   state.autoFixBusy = true;
@@ -779,12 +854,50 @@ function handleNewImage(img: HTMLImageElement, label: string): void {
   refreshAllImmediate();
 }
 
-function loadImageFile(file: File): void {
-  if (!file.type.startsWith("image/")) {
-    setStatusText("Please select a JPEG, PNG, or WebP image file.");
+function isHeicFile(file: File): boolean {
+  const name = file.name.toLowerCase();
+  const type = file.type.toLowerCase();
+  return (
+    name.endsWith(".heic") ||
+    name.endsWith(".heif") ||
+    type === "image/heic" ||
+    type === "image/heif"
+  );
+}
+
+async function loadImageFile(file: File): Promise<void> {
+  const heic = isHeicFile(file);
+  if (!heic && !file.type.startsWith("image/")) {
+    setStatusText("Please select a JPEG, PNG, WebP, or HEIC image file.");
     return;
   }
-  const objectUrl = URL.createObjectURL(file);
+
+  let blobToLoad: Blob = file;
+  if (heic) {
+    setStatusText(`Converting ${file.name} (HEIC → JPEG) locally in your browser…`);
+    try {
+      const mod = (await import("heic2any")) as {
+        default?: (opts: { blob: Blob; toType: string; quality: number }) => Promise<Blob | Blob[]>;
+      };
+      const heic2any = mod.default;
+      if (typeof heic2any !== "function") {
+        throw new Error("HEIC converter unavailable.");
+      }
+      const converted = await heic2any({
+        blob: file,
+        toType: "image/jpeg",
+        quality: 0.92,
+      });
+      blobToLoad = Array.isArray(converted) ? converted[0] : converted;
+    } catch (err) {
+      setStatusText(
+        `Could not convert HEIC locally (${err instanceof Error ? err.message : "unknown error"}). Try exporting as JPEG first.`,
+      );
+      return;
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blobToLoad);
   const img = new Image();
   img.onload = () => {
     URL.revokeObjectURL(objectUrl);
@@ -799,6 +912,13 @@ function loadImageFile(file: File): void {
 
 /* ---------- Live Camera Capture Modal ---------- */
 function stopCameraStream(): void {
+  if (cameraRafHandle !== null) {
+    window.cancelAnimationFrame(cameraRafHandle);
+    cameraRafHandle = null;
+  }
+  cameraGreenSinceMs = null;
+  cameraLastDetectMs = 0;
+  cameraDetectInFlight = false;
   if (countdownHandle !== null) {
     window.clearInterval(countdownHandle);
     countdownHandle = null;
@@ -820,7 +940,7 @@ function closeCameraModal(): void {
   if (modal) modal.hidden = true;
 }
 
-function drawCameraGuideOverlay(): void {
+function drawCameraGuideOverlay(ovalColor?: string): void {
   const guide = document.getElementById("camera-guide-canvas") as HTMLCanvasElement | null;
   if (!guide) return;
   const spec = state.spec;
@@ -831,7 +951,87 @@ function drawCameraGuideOverlay(): void {
   guide.height = h;
   const ctx = guide.getContext("2d")!;
   ctx.clearRect(0, 0, w, h);
-  drawBiometricOverlay(ctx, w, h, spec);
+  drawBiometricOverlay(ctx, w, h, spec, { ovalColor });
+}
+
+function runCameraCoachingLoop(): void {
+  const step = (now: number) => {
+    if (!activeStream || !state.cameraOpen) return;
+    const video = document.getElementById("camera-video") as HTMLVideoElement | null;
+    const statusEl = document.getElementById("camera-status");
+    if (video && video.readyState >= 2 && !cameraDetectInFlight && now - cameraLastDetectMs >= 165) {
+      cameraLastDetectMs = now;
+      cameraDetectInFlight = true;
+      void detectLiveVideoFrame(video, now)
+        .then((res) => {
+          if (!activeStream || !state.cameraOpen) return;
+          const lm = res.landmarks;
+          if (!lm) {
+            cameraGreenSinceMs = null;
+            drawCameraGuideOverlay("#f59e0b");
+            if (statusEl && countdownHandle === null) {
+              statusEl.textContent = "Center your face inside the oval";
+            }
+            return;
+          }
+          const spec = state.spec;
+          const fToC = Math.max(0.05, lm.chin.y - lm.forehead.y);
+          const headPct = Math.min(1, fToC * 1.48) * 100;
+          const cx = (lm.leftEye.x + lm.rightEye.x) / 2;
+          const rollDeg = Math.abs(
+            (Math.atan2(lm.rightEye.y - lm.leftEye.y, lm.rightEye.x - lm.leftEye.x) * 180) / Math.PI,
+          );
+          const yawAbs = Math.abs(lm.pose?.yawDeg ?? 0);
+          const neutral =
+            (lm.expression?.smileScore ?? 0) < 0.35 &&
+            (lm.expression?.jawOpenScore ?? 0) < 0.22 &&
+            (lm.expression?.eyeBlinkScore ?? 0) < 0.45;
+
+          let cue = "Perfect — hold still…";
+          let compliant = false;
+          if (headPct < spec.headMinPct - 4) {
+            cue = "Move closer";
+          } else if (headPct > spec.headMaxPct + 4) {
+            cue = "Step back";
+          } else if (Math.abs(cx - 0.5) > 0.08) {
+            cue = "Center your face";
+          } else if (rollDeg > 4.5) {
+            cue = "Level your head";
+          } else if (yawAbs > 10) {
+            cue = "Look straight ahead";
+          } else if (!neutral) {
+            cue = "Relax expression, keep eyes open";
+          } else {
+            compliant = true;
+          }
+
+          drawCameraGuideOverlay(compliant ? "#10b981" : "#f59e0b");
+          if (statusEl && countdownHandle === null) {
+            statusEl.textContent = cue;
+          }
+
+          if (compliant) {
+            if (cameraGreenSinceMs === null) {
+              cameraGreenSinceMs = performance.now();
+            } else if (
+              state.cameraAutoCapture &&
+              countdownHandle === null &&
+              performance.now() - cameraGreenSinceMs >= 800
+            ) {
+              cameraGreenSinceMs = null;
+              captureCameraFrame();
+            }
+          } else {
+            cameraGreenSinceMs = null;
+          }
+        })
+        .finally(() => {
+          cameraDetectInFlight = false;
+        });
+    }
+    cameraRafHandle = window.requestAnimationFrame(step);
+  };
+  cameraRafHandle = window.requestAnimationFrame(step);
 }
 
 async function startCameraStream(): Promise<void> {
@@ -861,10 +1061,11 @@ async function startCameraStream(): Promise<void> {
     video.srcObject = stream;
     video.classList.toggle("mirrored", state.cameraFacing === "user");
     await video.play();
-    drawCameraGuideOverlay();
+    drawCameraGuideOverlay("#f59e0b");
     if (statusEl) {
       statusEl.textContent = "Center your face inside the oval, look straight ahead, and tap Capture.";
     }
+    runCameraCoachingLoop();
   } catch {
     if (statusEl) {
       statusEl.textContent = "Camera permission denied or unavailable. Close and use Upload Photo instead.";
@@ -957,7 +1158,7 @@ function renderShell(root: HTMLElement): void {
             <label class="btn btn-primary file-btn">
               ${ICONS.upload}
               <span id="upload-btn-text">Upload Photo</span>
-              <input id="file-input" type="file" accept="image/*" hidden />
+              <input id="file-input" type="file" accept="image/*,.heic,.heif" hidden />
             </label>
             <button type="button" class="btn" id="open-camera-btn">
               ${ICONS.camera}
@@ -972,6 +1173,7 @@ function renderShell(root: HTMLElement): void {
             </button>
             <button type="button" class="btn btn-quiet" id="ai-align-btn" disabled>Align</button>
             <button type="button" class="btn btn-quiet" id="ai-bg-btn" disabled>Remove BG</button>
+            <button type="button" class="btn btn-quiet" id="ai-hd-bg-btn" disabled title="Higher-detail 512px MODNet hair matting (runs locally)">HD BG</button>
           </div>
 
           <p id="ai-status" class="ai-status" hidden></p>
@@ -997,7 +1199,10 @@ function renderShell(root: HTMLElement): void {
             <div class="tune-section">
               <div class="tune-head">
                 <span class="bg-label">Fine-Tune Framing &amp; Light</span>
-                <button type="button" class="btn btn-quiet" id="reset-crop-btn">Reset</button>
+                <div class="tune-head-actions">
+                  <button type="button" class="btn btn-quiet" id="auto-light-btn">Auto-Light</button>
+                  <button type="button" class="btn btn-quiet" id="reset-crop-btn">Reset</button>
+                </div>
               </div>
               <div class="controls-grid">
                 <label class="slider-row">
@@ -1061,6 +1266,7 @@ function renderShell(root: HTMLElement): void {
         <div class="camera-actions">
           <button type="button" class="btn btn-quiet" id="camera-flip-btn">Flip</button>
           <button type="button" class="btn btn-quiet" id="camera-timer-btn">Timer: Off</button>
+          <button type="button" class="btn btn-quiet" id="camera-auto-btn">Auto-Snap: Off</button>
           <button type="button" class="btn btn-primary" id="camera-capture-btn">Capture Photo</button>
         </div>
       </div>
@@ -1115,6 +1321,13 @@ function renderShell(root: HTMLElement): void {
     (ev.currentTarget as HTMLButtonElement).textContent =
       state.cameraTimerSec === 0 ? "Timer: Off" : "Timer: 3s";
   });
+  root.querySelector("#camera-auto-btn")?.addEventListener("click", (ev) => {
+    state.cameraAutoCapture = !state.cameraAutoCapture;
+    cameraGreenSinceMs = null;
+    const btn = ev.currentTarget as HTMLButtonElement;
+    btn.textContent = state.cameraAutoCapture ? "Auto-Snap: On" : "Auto-Snap: Off";
+    btn.classList.toggle("active", state.cameraAutoCapture);
+  });
 
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && state.cameraOpen) {
@@ -1126,7 +1339,7 @@ function renderShell(root: HTMLElement): void {
   const fileInput = root.querySelector<HTMLInputElement>("#file-input")!;
   fileInput.addEventListener("change", (ev) => {
     const file = (ev.target as HTMLInputElement).files?.[0];
-    if (file) loadImageFile(file);
+    if (file) void loadImageFile(file);
   });
 
   const stage = root.querySelector<HTMLDivElement>("#canvas-stage")!;
@@ -1146,7 +1359,7 @@ function renderShell(root: HTMLElement): void {
     ev.preventDefault();
     stage.classList.remove("drag-over");
     const file = ev.dataTransfer?.files?.[0];
-    if (file) loadImageFile(file);
+    if (file) void loadImageFile(file);
   });
 
   // Sample portrait
@@ -1166,6 +1379,9 @@ function renderShell(root: HTMLElement): void {
   });
   root.querySelector("#ai-bg-btn")?.addEventListener("click", () => {
     void runRemoveBackground(false);
+  });
+  root.querySelector("#ai-hd-bg-btn")?.addEventListener("click", () => {
+    void runHdBackground();
   });
 
   // Hold to compare original
@@ -1217,6 +1433,26 @@ function renderShell(root: HTMLElement): void {
   root.querySelector<HTMLInputElement>("#guides-toggle")?.addEventListener("change", (ev) => {
     state.showGuides = (ev.target as HTMLInputElement).checked;
     renderPreviewOnly();
+  });
+  root.querySelector("#auto-light-btn")?.addEventListener("click", () => {
+    if (!state.image) return;
+    const src = state.bgEnabled && state.cutoutCanvas ? state.cutoutCanvas : state.image;
+    const specWithBg: DocumentSpec = { ...state.spec, bgColor: getActiveBgColor() };
+    const neutralCanvas = renderSinglePhotoCanvas(
+      src,
+      { ...state.crop, exposure: 0, warmth: 0 },
+      specWithBg,
+    );
+    const baseMetrics = measureCanvasQuality(neutralCanvas) ?? state.quality;
+    if (!baseMetrics) return;
+    const adj = computeAutoLightAdjustment(baseMetrics);
+    state.crop.exposure = adj.exposure;
+    state.crop.warmth = adj.warmth;
+    syncSliders();
+    setStatusText(
+      `Auto-balanced light (exposure ${adj.exposure > 0 ? "+" : ""}${adj.exposure}%, warmth ${adj.warmth > 0 ? "+" : ""}${adj.warmth}).`,
+    );
+    refreshAllImmediate();
   });
   root.querySelector("#reset-crop-btn")?.addEventListener("click", () => {
     state.crop = { ...DEFAULT_CROP };

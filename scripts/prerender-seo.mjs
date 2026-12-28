@@ -50,8 +50,8 @@ function main() {
   const jsAsset = jsMatch[1];
 
   const specs = parseSpecsFromSource(readFileSync(SPECS_PATH, "utf8"));
-  if (specs.length < 12) {
-    throw new Error(`Expected 12 specs, parsed ${specs.length}`);
+  if (specs.length < 32) {
+    throw new Error(`Expected 32 specs, parsed ${specs.length}`);
   }
 
   // Enhance root index.html
@@ -64,7 +64,7 @@ function main() {
     operatingSystem: "Any (Web Browser)",
     url: rootCanonical,
     description:
-      "100% on-device passport and visa photo formatter with MediaPipe face alignment, biometric compliance checks, and 300-DPI 4x6 print sheets for 12 country formats.",
+      "100% on-device passport and visa photo formatter with MediaPipe face alignment, biometric compliance checks, and 300-DPI 4x6 print sheets for 32 country formats.",
     offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   });
   const rootNoscript = `<noscript><main style="max-width:760px;margin:24px auto;padding:0 16px;font-family:system-ui,sans-serif;">
@@ -132,7 +132,7 @@ function main() {
         <tr><th>Eye Line (from bottom)</th><td>${s.eyeMinPct}–${s.eyeMaxPct}%</td></tr>
         <tr><th>Background</th><td>${escHtml(s.bgLabel)}</td></tr>
       </table>
-      <p><a href="${SITE_URL}/">All 12 VisaSpec Formats</a></p>
+      <p><a href="${SITE_URL}/">All 32 VisaSpec Formats</a></p>
     </main></noscript>`;
 
     const pageHtml = `<!doctype html>

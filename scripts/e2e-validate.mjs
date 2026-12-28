@@ -38,26 +38,22 @@ const MIME = {
   ".task": "application/octet-stream",
 };
 
-const ROUTE_SPECS = [
-  { route: "/", expectedId: "us-passport", type: "WebApplication" },
-  { route: "/us-passport-photo/", expectedId: "us-passport", type: "SoftwareApplication" },
-  { route: "/us-visa-ds160-photo/", expectedId: "us-visa-ds160", type: "SoftwareApplication" },
-  { route: "/dv-lottery-photo/", expectedId: "dv-lottery", type: "SoftwareApplication" },
-  { route: "/japan-visa-photo/", expectedId: "japan-visa", type: "SoftwareApplication" },
-  { route: "/japan-passport-photo/", expectedId: "japan-passport", type: "SoftwareApplication" },
-  { route: "/schengen-visa-photo/", expectedId: "schengen-visa", type: "SoftwareApplication" },
-  { route: "/uk-passport-photo/", expectedId: "uk-passport", type: "SoftwareApplication" },
-  { route: "/canada-passport-photo/", expectedId: "canada-passport", type: "SoftwareApplication" },
-  { route: "/india-oci-visa-photo/", expectedId: "india-oci-visa", type: "SoftwareApplication" },
-  { route: "/china-visa-photo/", expectedId: "china-visa", type: "SoftwareApplication" },
-  { route: "/australia-passport-photo/", expectedId: "australia-passport", type: "SoftwareApplication" },
-  { route: "/eu-id-card-photo/", expectedId: "eu-id-card", type: "SoftwareApplication" },
-];
+function loadRouteSpecs() {
+  const specsSrc = fs.readFileSync(path.resolve(ROOT, "src/data/specs.ts"), "utf8");
+  const re = /id:\s*"([^"]+)"[\s\S]*?slug:\s*"([^"]+)"/g;
+  const routes = [{ route: "/", expectedId: "us-passport", type: "WebApplication" }];
+  let m;
+  while ((m = re.exec(specsSrc)) !== null) {
+    routes.push({
+      route: `/${m[2]}/`,
+      expectedId: m[1],
+      type: "SoftwareApplication",
+    });
+  }
+  return routes;
+}
 
-const ALLOWLIST_WASM_PREFIXES = [
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm/",
-  "https://unpkg.com/@mediapipe/tasks-vision@0.10.35/wasm/",
-];
+const ROUTE_SPECS = loadRouteSpecs();
 
 function startStaticServer(rootDir) {
   return new Promise((resolve, reject) => {
@@ -312,9 +308,10 @@ async function run() {
     browser = await launchBrowser();
 
     // ------------------------------------------------------------------
-    // Suite A — All 13 SSG Routes + SEO/GEO Integrity
+    // Suite A — All 33 SSG Routes + SEO/GEO Integrity
     // ------------------------------------------------------------------
-    console.log("\n=== Suite A: All 13 SSG Routes + SEO/GEO Integrity ===");
+    console.log(`\n=== Suite A: All ${ROUTE_SPECS.length} SSG Routes + SEO/GEO Integrity ===`);
+    assert(ROUTE_SPECS.length === 33, `Expected 33 SSG routes, got ${ROUTE_SPECS.length}`, failures);
     const contextA = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const pageA = await contextA.newPage();
     for (const item of ROUTE_SPECS) {
@@ -462,6 +459,7 @@ async function run() {
 
       const requests = [];
       const modelResponses = [];
+      const wasmResponses = [];
       const consoleErrors = [];
       const pageErrors = [];
       const consoleWarns = [];
@@ -469,8 +467,11 @@ async function run() {
       page.on("request", (req) => requests.push({ url: req.url(), method: req.method() }));
       page.on("response", (res) => {
         const u = res.url();
-        if (u.endsWith(".task") || u.endsWith(".tflite")) {
+        if (u.endsWith(".task") || u.endsWith(".tflite") || u.endsWith(".onnx")) {
           modelResponses.push({ url: u, status: res.status() });
+        }
+        if (u.endsWith(".wasm")) {
+          wasmResponses.push({ url: u, status: res.status() });
         }
       });
       page.on("console", (m) => {
@@ -615,6 +616,69 @@ async function run() {
         );
       }
 
+      if (runCfg.name === "us-passport-clean") {
+        // Test #country-filter
+        await page.waitForSelector("#country-filter");
+        await page.fill("#country-filter", "korea");
+        const filteredInfo = await page.evaluate(() => {
+          const chips = Array.from(document.querySelectorAll("#country-links .country-chip"));
+          const visible = chips.filter((c) => !c.hidden);
+          return {
+            total: chips.length,
+            visibleCount: visible.length,
+            texts: visible.map((c) => c.textContent?.trim() || ""),
+          };
+        });
+        assert(
+          filteredInfo.total === 32 &&
+            filteredInfo.visibleCount >= 1 &&
+            filteredInfo.visibleCount < 5 &&
+            filteredInfo.texts.some((t) => t.toLowerCase().includes("korea")),
+          `us-passport-clean: #country-filter narrows 32 -> ${filteredInfo.visibleCount} (${filteredInfo.texts.join(", ")})`,
+          failures,
+        );
+        await page.fill("#country-filter", "");
+        const restoredCount = await page.evaluate(
+          () => Array.from(document.querySelectorAll("#country-links .country-chip")).filter((c) => !c.hidden).length,
+        );
+        assert(restoredCount === 32, `us-passport-clean: clearing #country-filter restores 32 chips (got ${restoredCount})`, failures);
+
+        // Test #auto-light-btn
+        await page.waitForSelector("#auto-light-btn");
+        await page.click("#auto-light-btn");
+        await page.waitForTimeout(100);
+        const lightStatus = await page.$eval("#ai-status", (e) => e.textContent?.trim() || "");
+        assert(
+          lightStatus.includes("Auto-balanced light"),
+          `us-passport-clean: #auto-light-btn applied balance ("${lightStatus}")`,
+          failures,
+        );
+
+        // Test #hd-bg-btn (MODNet HD 512px cutout)
+        await page.waitForSelector("#hd-bg-btn");
+        await page.click("#hd-bg-btn");
+        await page.waitForFunction(() => {
+          const btn = document.getElementById("hd-bg-btn");
+          const st = document.getElementById("ai-status")?.textContent || "";
+          return btn && !btn.disabled && st.length > 0 && !st.includes("Running HD");
+        }, { timeout: 120000 });
+        const hdStatus = await page.$eval("#ai-status", (e) => e.textContent?.trim() || "");
+        assert(
+          hdStatus.includes("HD hair cutout applied locally"),
+          `us-passport-clean: MODNet HD cutout succeeded ("${hdStatus}")`,
+          failures,
+        );
+        const hdDig = await captureDownload(page, "#dl-digital-btn");
+        const hdDigPath = path.join(OUT_DIR, "us-passport-clean-hd-digital.jpg");
+        fs.writeFileSync(hdDigPath, hdDig.buf);
+        const hdMeta = parseJpegBinary(hdDig.buf);
+        assert(
+          hdMeta.hasSOI && hdMeta.hasEOI && hdMeta.width === 600 && hdMeta.height === 600 && hdMeta.xDpi === 300,
+          `us-passport-clean: HD digital JPEG ${hdMeta.width}x${hdMeta.height} @ ${hdMeta.xDpi} DPI`,
+          failures,
+        );
+      }
+
       if (runCfg.expectCorePass) {
         const byLabel = new Map(rows.map((r) => [r.label, r]));
         for (const reqLabel of [
@@ -656,24 +720,32 @@ async function run() {
 
       if (runCfg.auditPrivacy) {
         const mutating = requests.filter((r) => ["POST", "PUT", "PATCH"].includes(r.method));
-        const unauthorizedExternal = requests.filter((r) => {
-          if (r.url.startsWith(baseUrl) || r.url.startsWith("data:") || r.url.startsWith("blob:")) {
-            return false;
-          }
-          return !ALLOWLIST_WASM_PREFIXES.some((p) => r.url.startsWith(p));
-        });
+        const externalRequests = requests.filter(
+          (r) =>
+            !r.url.startsWith(baseUrl) &&
+            !r.url.startsWith("data:") &&
+            !r.url.startsWith("blob:"),
+        );
         const externalModels = modelResponses.filter((m) => !m.url.startsWith(baseUrl));
+        const externalWasm = wasmResponses.filter((w) => !w.url.startsWith(baseUrl));
         assert(mutating.length === 0, `${runCfg.name}: 0 POST/PUT/PATCH requests`, failures);
         assert(
-          unauthorizedExternal.length === 0,
-          `${runCfg.name}: 0 unauthorized external requests (${unauthorizedExternal.map((x) => x.url).join(", ")})`,
+          externalRequests.length === 0,
+          `${runCfg.name}: 0 external requests across entire flow (${externalRequests.map((x) => x.url).join(", ")})`,
           failures,
         );
         assert(
           modelResponses.length >= 2 &&
             modelResponses.every((m) => m.status === 200) &&
             externalModels.length === 0,
-          `${runCfg.name}: all MediaPipe models loaded same-origin HTTP 200 (${modelResponses.map((m) => path.basename(m.url) + ":" + m.status).join(", ")})`,
+          `${runCfg.name}: all AI models loaded same-origin HTTP 200 (${modelResponses.map((m) => path.basename(m.url) + ":" + m.status).join(", ")})`,
+          failures,
+        );
+        assert(
+          wasmResponses.length >= 1 &&
+            wasmResponses.every((w) => w.status === 200) &&
+            externalWasm.length === 0,
+          `${runCfg.name}: all WASM runtimes loaded same-origin HTTP 200 (${wasmResponses.map((w) => path.basename(w.url) + ":" + w.status).join(", ")})`,
           failures,
         );
       }

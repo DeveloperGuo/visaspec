@@ -16,12 +16,18 @@ export function getModelUrl(filename: string): string {
   return `${prefix}models/${filename}`;
 }
 
+export function getWasmBaseUrl(): string {
+  const isNested = typeof window !== "undefined" && Boolean(window.__VISASPEC_SLUG__);
+  return isNested ? "../wasm" : "./wasm";
+}
+
 let filesetPromise: Promise<VisionFileset> | null = null;
 
 export async function loadVisionFileset(): Promise<VisionFileset> {
   if (!filesetPromise) {
     filesetPromise = (async () => {
       const wasmBases = [
+        getWasmBaseUrl(),
         `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`,
         `https://unpkg.com/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`,
       ];

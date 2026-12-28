@@ -108,6 +108,7 @@ export function drawBiometricOverlay(
   w: number,
   h: number,
   spec: DocumentSpec,
+  opts: { ovalColor?: string } = {},
 ): void {
   const eyeTopY = (1 - spec.eyeMaxPct / 100) * h;
   const eyeBotY = (1 - spec.eyeMinPct / 100) * h;
@@ -142,9 +143,9 @@ export function drawBiometricOverlay(
   // Biometric head oval guide
   const rx = headH * 0.36;
   const ry = headH * 0.5;
-  ctx.setLineDash([5, 5]);
-  ctx.strokeStyle = "rgba(17, 24, 39, 0.58)";
-  ctx.lineWidth = Math.max(1.2, w / 320);
+  ctx.setLineDash(opts.ovalColor ? [] : [5, 5]);
+  ctx.strokeStyle = opts.ovalColor ?? "rgba(17, 24, 39, 0.58)";
+  ctx.lineWidth = Math.max(opts.ovalColor ? 2.6 : 1.2, w / (opts.ovalColor ? 130 : 320));
   ctx.beginPath();
   ctx.ellipse(w / 2, (crownY + chinY) / 2, rx, ry, 0, 0, Math.PI * 2);
   ctx.stroke();
@@ -274,10 +275,65 @@ export function renderPrintSheetCanvas(
     ctx.strokeRect(tile.x, tile.y, tile.width, tile.height);
   }
 
-  // Footer note only when bottom white margin leaves clear room below tiles
-  // AND clear of outer 20px borderless overscan edge.
+  // Footer note + exact 300px (1.00 in) calibration ruler when bottom white margin leaves room
+  // AND stays clear of outer 16-20px borderless overscan edge.
   const maxBottom = layout.tiles.reduce((acc, t) => Math.max(acc, t.y + t.height), 0);
-  if (canvas.height - maxBottom >= 54) {
+  const bottomMargin = canvas.height - maxBottom;
+  if (bottomMargin >= 68) {
+    const barW = 300; // exact 1.00 in at 300 DPI
+    const barX = Math.round((canvas.width - barW) / 2);
+    const labelBaselineMax = canvas.height - 24;
+
+    if (bottomMargin >= 116) {
+      ctx.fillStyle = "#6b7280";
+      ctx.font = "600 20px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      const textY = Math.min(labelBaselineMax - 54, maxBottom + 38);
+      ctx.fillText(
+        `VisaSpec · ${spec.country} ${spec.sizeLabel} · ${layout.count}× copies · Print 4×6" at 100% scale (300 DPI)`,
+        canvas.width / 2,
+        textY,
+      );
+
+      const rulerY = textY + 30;
+      ctx.strokeStyle = "#1f2937";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(barX, rulerY);
+      ctx.lineTo(barX + barW, rulerY);
+      ctx.moveTo(barX, rulerY - 9);
+      ctx.lineTo(barX, rulerY + 9);
+      ctx.moveTo(barX + barW / 2, rulerY - 5);
+      ctx.lineTo(barX + barW / 2, rulerY + 5);
+      ctx.moveTo(barX + barW, rulerY - 9);
+      ctx.lineTo(barX + barW, rulerY + 9);
+      ctx.stroke();
+
+      ctx.fillStyle = "#1f2937";
+      ctx.font = "600 17px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("1.00 in (check print scale)", canvas.width / 2, Math.min(labelBaselineMax, rulerY + 23));
+    } else {
+      const rulerY = Math.min(labelBaselineMax - 20, maxBottom + 24);
+      ctx.strokeStyle = "#1f2937";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(barX, rulerY);
+      ctx.lineTo(barX + barW, rulerY);
+      ctx.moveTo(barX, rulerY - 7);
+      ctx.lineTo(barX, rulerY + 7);
+      ctx.moveTo(barX + barW / 2, rulerY - 4);
+      ctx.lineTo(barX + barW / 2, rulerY + 4);
+      ctx.moveTo(barX + barW, rulerY - 7);
+      ctx.lineTo(barX + barW, rulerY + 7);
+      ctx.stroke();
+
+      ctx.fillStyle = "#1f2937";
+      ctx.font = "600 15px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("1.00 in (check print scale)", canvas.width / 2, Math.min(labelBaselineMax, rulerY + 18));
+    }
+  } else if (bottomMargin >= 54) {
     ctx.fillStyle = "#6b7280";
     ctx.font = "600 20px ui-monospace, monospace";
     ctx.textAlign = "center";

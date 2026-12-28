@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzePortraitQuality } from "../src/lib/quality";
+import { analyzePortraitQuality, computeAutoLightAdjustment } from "../src/lib/quality";
 
 function makeSolidImage(w: number, h: number, gray: number): Uint8ClampedArray {
   const out = new Uint8ClampedArray(w * h * 4);
@@ -48,5 +48,45 @@ describe("analyzePortraitQuality", () => {
       }
     }
     expect(analyzePortraitQuality(shadowed, 80, 80).leftRightDiff).toBeGreaterThan(50);
+  });
+});
+
+describe("computeAutoLightAdjustment", () => {
+  it("nudges dim cool portraits brighter and warmer within conservative clamps", () => {
+    const adj = computeAutoLightAdjustment({
+      sharpnessScore: 40,
+      meanBrightness: 80,
+      leftRightDiff: 8,
+      meanR: 70,
+      meanB: 95,
+    });
+    expect(adj.exposure).toBeGreaterThan(0);
+    expect(adj.exposure).toBeLessThanOrEqual(20);
+    expect(adj.warmth).toBeGreaterThan(0);
+    expect(adj.warmth).toBeLessThanOrEqual(14);
+  });
+
+  it("nudges overexposed warm portraits darker and cooler within clamps", () => {
+    const adj = computeAutoLightAdjustment({
+      sharpnessScore: 40,
+      meanBrightness: 230,
+      leftRightDiff: 5,
+      meanR: 250,
+      meanB: 160,
+    });
+    expect(adj.exposure).toBeLessThan(0);
+    expect(adj.exposure).toBeGreaterThanOrEqual(-8);
+    expect(adj.warmth).toBeLessThan(0);
+    expect(adj.warmth).toBeGreaterThanOrEqual(-10);
+  });
+
+  it("returns zero warmth when channel means are absent", () => {
+    const adj = computeAutoLightAdjustment({
+      sharpnessScore: 50,
+      meanBrightness: 152,
+      leftRightDiff: 4,
+    });
+    expect(adj.exposure).toBe(0);
+    expect(adj.warmth).toBe(0);
   });
 });

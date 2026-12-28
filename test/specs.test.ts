@@ -3,10 +3,10 @@ import { DOCUMENT_SPECS, SPEC_BY_ID, SPEC_BY_SLUG } from "../src/data/specs";
 import { renderFlagSvg } from "../src/lib/flags";
 
 describe("document specs registry", () => {
-  it("contains 12 unique international document specs with valid slugs and SVG flags", () => {
-    expect(DOCUMENT_SPECS.length).toBe(12);
-    expect(SPEC_BY_ID.size).toBe(12);
-    expect(SPEC_BY_SLUG.size).toBe(12);
+  it("contains 32 unique international document specs with valid slugs and SVG flags", () => {
+    expect(DOCUMENT_SPECS.length).toBe(32);
+    expect(SPEC_BY_ID.size).toBe(32);
+    expect(SPEC_BY_SLUG.size).toBe(32);
 
     for (const s of DOCUMENT_SPECS) {
       expect(s.slug).toMatch(/^[a-z0-9-]+$/);

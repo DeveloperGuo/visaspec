@@ -2,6 +2,42 @@ export interface PhotoQualityMetrics {
   sharpnessScore: number;
   meanBrightness: number;
   leftRightDiff: number;
+  meanR?: number;
+  meanB?: number;
+}
+
+export interface AutoLightAdjustment {
+  exposure: number;
+  warmth: number;
+}
+
+/**
+ * Computes conservative exposure [-8, +20] and warmth [-10, +14] nudges
+ * from measured face luminance and red/blue balance.
+ */
+export function computeAutoLightAdjustment(metrics: PhotoQualityMetrics): AutoLightAdjustment {
+  const targetLuma = 152;
+  const rawExposure = Math.round(((targetLuma - metrics.meanBrightness) / Math.max(1, targetLuma)) * 34);
+  const exposure = Math.max(-8, Math.min(20, rawExposure));
+
+  let warmth = 0;
+  if (
+    typeof metrics.meanR === "number" &&
+    typeof metrics.meanB === "number" &&
+    Number.isFinite(metrics.meanR) &&
+    Number.isFinite(metrics.meanB)
+  ) {
+    // Skin tones normally lean slightly warmer than neutral (R - B ≈ 22..36).
+    const rbDiff = metrics.meanR - metrics.meanB;
+    const idealDiff = 28;
+    const rawWarmth = Math.round((idealDiff - rbDiff) * 0.25);
+    warmth = Math.max(-10, Math.min(14, rawWarmth));
+  }
+
+  return {
+    exposure: exposure === 0 ? 0 : exposure,
+    warmth: warmth === 0 ? 0 : warmth,
+  };
 }
 
 /**
@@ -25,6 +61,8 @@ export function analyzePortraitQuality(
 
   let lumSum = 0;
   let lumCount = 0;
+  let rSum = 0;
+  let bSum = 0;
   let leftSum = 0;
   let leftCount = 0;
   let rightSum = 0;
@@ -33,6 +71,8 @@ export function analyzePortraitQuality(
   // Fallback accumulators in case the entire image is solid near-white.
   let allLumSum = 0;
   let allLumCount = 0;
+  let allRSum = 0;
+  let allBSum = 0;
 
   let lapSum = 0;
   let lapSqSum = 0;
@@ -45,10 +85,14 @@ export function analyzePortraitQuality(
       const c = lumaAt(x, y);
 
       allLumSum += c;
+      allRSum += rgba[i];
+      allBSum += rgba[i + 2];
       allLumCount += 1;
 
       if (!isStudioWhite) {
         lumSum += c;
+        rSum += rgba[i];
+        bSum += rgba[i + 2];
         lumCount += 1;
         if (x < midX) {
           leftSum += c;
@@ -73,6 +117,10 @@ export function analyzePortraitQuality(
 
   const meanBrightness =
     lumCount > 0 ? lumSum / lumCount : allLumCount > 0 ? allLumSum / allLumCount : 128;
+  const meanR =
+    lumCount > 0 ? rSum / lumCount : allLumCount > 0 ? allRSum / allLumCount : 128;
+  const meanB =
+    lumCount > 0 ? bSum / lumCount : allLumCount > 0 ? allBSum / allLumCount : 128;
   const leftMean = leftCount > 0 ? leftSum / leftCount : meanBrightness;
   const rightMean = rightCount > 0 ? rightSum / rightCount : meanBrightness;
   const leftRightDiff = Math.abs(leftMean - rightMean);
@@ -85,6 +133,8 @@ export function analyzePortraitQuality(
     sharpnessScore: Number(sharpnessScore.toFixed(1)),
     meanBrightness: Number(meanBrightness.toFixed(1)),
     leftRightDiff: Number(leftRightDiff.toFixed(1)),
+    meanR: Number(meanR.toFixed(1)),
+    meanB: Number(meanB.toFixed(1)),
   };
 }
 

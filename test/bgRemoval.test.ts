@@ -8,6 +8,11 @@ import {
   hexToRgb,
   smoothstep,
 } from "../src/lib/bgRemoval";
+import {
+  imageDataToModnetTensor,
+  MODNET_INPUT_SIZE,
+  modnetOutputToPortraitMask,
+} from "../src/lib/hdMatting";
 
 describe("bgRemoval pure alpha math", () => {
   it("clamps smoothstep to [0, 1] with smooth midpoint", () => {
@@ -97,5 +102,44 @@ describe("bgRemoval pure alpha math", () => {
     expect(filled[0]).toBe(1.0);          // exterior corner stays background
     expect(filled[3 * w + 3]).toBe(0);    // interior hole closed to foreground
     expect(filled[2 * w + 3]).toBe(0);    // foreground stays foreground
+  });
+
+  it("converts RGBA pixels to normalized CHW Float32Array for MODNet", () => {
+    const rgba = new Uint8ClampedArray([
+      0, 127.5, 255, 255,
+      255, 0, 127.5, 255,
+    ]);
+    const tensor = imageDataToModnetTensor(rgba, 2, 1);
+    expect(tensor.length).toBe(3 * 2 * 1);
+    // R plane: -1, +1
+    expect(tensor[0]).toBeCloseTo(-1, 3);
+    expect(tensor[1]).toBeCloseTo(1, 3);
+    // G plane: ~0, -1
+    expect(tensor[2]).toBeCloseTo(0, 1);
+    expect(tensor[3]).toBeCloseTo(-1, 3);
+    // B plane: +1, ~0
+    expect(tensor[4]).toBeCloseTo(1, 3);
+    expect(tensor[5]).toBeCloseTo(0, 1);
+
+    const fullRgba = new Uint8ClampedArray(MODNET_INPUT_SIZE * MODNET_INPUT_SIZE * 4);
+    expect(imageDataToModnetTensor(fullRgba, MODNET_INPUT_SIZE, MODNET_INPUT_SIZE).length).toBe(
+      3 * MODNET_INPUT_SIZE * MODNET_INPUT_SIZE,
+    );
+  });
+
+  it("wraps MODNet output into a clamped foreground PortraitMask", () => {
+    const raw = new Float32Array([-0.2, 0.5, 1.4, Number.NaN]);
+    const mask = modnetOutputToPortraitMask(raw, 2, 2, null);
+    expect(mask.isBackgroundMask).toBe(false);
+    expect(mask.modelName).toBe("MODNet HD (512px)");
+    expect(mask.width).toBe(2);
+    expect(mask.height).toBe(2);
+    expect(mask.roi).toBeNull();
+    expect(Array.from(mask.probs)).toEqual([0, 0.5, 1, 0]);
+
+    const roi = { x: 10, y: 20, width: 300, height: 400 };
+    const roiMask = modnetOutputToPortraitMask(new Float32Array([0.1, 0.9, 0.2, 0.8]), 2, 2, roi);
+    expect(roiMask.roi).toEqual(roi);
+    expect(roiMask.modelName).toContain("ROI");
   });
 });

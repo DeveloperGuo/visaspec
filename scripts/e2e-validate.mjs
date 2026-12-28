@@ -330,6 +330,8 @@ async function run() {
       const resp = await pageA.goto(`${baseUrl}${item.route}`, { waitUntil: "domcontentloaded" });
       await pageA.waitForSelector("#spec-select", { timeout: 5000 });
       const selected = await pageA.$eval("#spec-select", (el) => el.value);
+      const headingText = await pageA.$eval("#page-heading", (el) => el.textContent?.trim() || "");
+      const hasDupPrefix = /\b([A-Z]{2})\s+\1\b/i.test(headingText);
       const bodyText = await pageA.evaluate(() => document.body.innerText || "");
       const hasPrototypeCopy =
         bodyText.includes("future $4.99") || bodyText.includes("DevTools");
@@ -355,9 +357,10 @@ async function run() {
           hasExpectedType &&
           hasFaqIfCountry &&
           !hasPrototypeCopy &&
+          !hasDupPrefix &&
           consoleErrors.length === 0 &&
           pageErrors.length === 0,
-        `${item.route} -> HTTP ${resp?.status()}, spec=${selected}, ld=${types.join("+")}, proto=${hasPrototypeCopy}, errs=${consoleErrors.length}/${pageErrors.length}`,
+        `${item.route} -> HTTP ${resp?.status()}, spec=${selected}, ld=${types.join("+")}, proto=${hasPrototypeCopy}, dup=${hasDupPrefix}, errs=${consoleErrors.length}/${pageErrors.length}`,
         failures,
       );
     }
@@ -522,6 +525,10 @@ async function run() {
 
       // Digital download + binary JPEG audit
       const dig = await captureDownload(page, "#dl-digital-btn");
+      if (runCfg.name === "us-passport-clean") {
+        const postVisible = await page.isVisible("#post-download-card");
+        assert(postVisible, "us-passport-clean: post-download confirmation card appears", failures);
+      }
       const digPath = path.join(OUT_DIR, `${runCfg.name}-digital.jpg`);
       fs.writeFileSync(digPath, dig.buf);
       const digMeta = parseJpegBinary(dig.buf);

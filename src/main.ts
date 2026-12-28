@@ -24,8 +24,11 @@ import {
   renderSinglePhotoCanvas,
 } from "./lib/exporter";
 import { detectFaceSummary } from "./lib/faceAlign";
+import { renderFlagSvg } from "./lib/flags";
 import { downloadJpegBytes } from "./lib/jpegDpi";
 import { measureCanvasQuality, type PhotoQualityMetrics } from "./lib/quality";
+
+const TIP_URL = (import.meta.env.VITE_TIP_URL as string | undefined)?.trim() || "";
 
 declare global {
   interface Window {
@@ -59,6 +62,7 @@ interface AppState {
   cameraOpen: boolean;
   cameraFacing: "user" | "environment";
   cameraTimerSec: 0 | 3;
+  lastSavedFilename: string;
 }
 
 const ICONS = {
@@ -123,6 +127,7 @@ const state: AppState = {
   cameraOpen: false,
   cameraFacing: "user",
   cameraTimerSec: 0,
+  lastSavedFilename: "",
 };
 
 let exportTimer: number | null = null;
@@ -384,7 +389,7 @@ function renderSpecDetails(): void {
   host.innerHTML = `
     <div class="details-grid">
       <div class="panel">
-        <h2>${esc(spec.flag)} ${esc(spec.documentName)} Official Specs</h2>
+        <h2 class="heading-with-flag">${renderFlagSvg(spec.countryCode)} <span>${esc(spec.documentName)} Official Specs</span></h2>
         <table class="spec-table">
           <tbody>
             <tr><th>Physical Print Size</th><td>${esc(spec.sizeLabel)}</td></tr>
@@ -415,7 +420,7 @@ function renderSpecDetails(): void {
       <div class="country-links">
         ${DOCUMENT_SPECS.map(
           (s) =>
-            `<a class="country-chip${s.id === spec.id ? " active" : ""}" href="${esc(getRelativeSpecHref(s.slug))}">${esc(s.flag)} ${esc(s.shortLabel)}</a>`,
+            `<a class="country-chip${s.id === spec.id ? " active" : ""}" href="${esc(getRelativeSpecHref(s.slug))}">${renderFlagSvg(s.countryCode)} <span>${esc(s.shortLabel)}</span></a>`,
         ).join("")}
       </div>
     </div>
@@ -570,6 +575,15 @@ function renderComplianceAndExport(): void {
       ${ICONS.lock}
       <span><strong>100% free &amp; private</strong> — all AI processing happens locally on your device. Zero photo uploads.</span>
     </p>
+    <div id="post-download-card" class="post-download-card"${state.lastSavedFilename ? "" : " hidden"}>
+      <strong>Saved <code>${esc(state.lastSavedFilename)}</code></strong>
+      <p>Print the 4×6" sheet at <strong>100% scale / No Crop</strong> (CVS, Walgreens, Costco, or konbini ~$0.25), or upload the digital JPG directly to your portal.</p>
+      ${
+        TIP_URL
+          ? `<a class="btn btn-quiet tip-btn" href="${esc(TIP_URL)}" target="_blank" rel="noopener noreferrer">Saved ~$16 vs. a photo booth? Leave a $3 tip</a>`
+          : ""
+      }
+    </div>
   `;
 
   exportHost.querySelectorAll<HTMLButtonElement>("[data-pack]").forEach((btn) => {
@@ -578,15 +592,18 @@ function renderComplianceAndExport(): void {
       rebuildExports();
     });
   });
-  exportHost.querySelector("#dl-digital-btn")?.addEventListener("click", () => {
+  const handleDownload = (bytes: Uint8Array | null, filename: string) => {
     flushPendingExports();
-    if (!state.digitalBytes) return;
-    downloadJpegBytes(state.digitalBytes, `visaspec-${spec.slug}-digital.jpg`);
+    if (!bytes) return;
+    downloadJpegBytes(bytes, filename);
+    state.lastSavedFilename = filename;
+    renderComplianceAndExport();
+  };
+  exportHost.querySelector("#dl-digital-btn")?.addEventListener("click", () => {
+    handleDownload(state.digitalBytes, `visaspec-${spec.slug}-digital.jpg`);
   });
   exportHost.querySelector("#dl-sheet-btn")?.addEventListener("click", () => {
-    flushPendingExports();
-    if (!state.sheetBytes) return;
-    downloadJpegBytes(state.sheetBytes, `visaspec-${spec.slug}-4x6-${state.packMode}.jpg`);
+    handleDownload(state.sheetBytes, `visaspec-${spec.slug}-4x6-${state.packMode}.jpg`);
   });
 }
 
@@ -752,6 +769,7 @@ function handleNewImage(img: HTMLImageElement, label: string): void {
   state.cutoutCanvas = null;
   state.bgEnabled = false;
   state.compareOriginal = false;
+  state.lastSavedFilename = "";
   state.crop = { ...DEFAULT_CROP };
   syncSliders();
   setStatusText(
@@ -918,7 +936,7 @@ function renderShell(root: HTMLElement): void {
         <select id="spec-select" class="spec-select" aria-label="Choose document specification">
           ${DOCUMENT_SPECS.map(
             (s) =>
-              `<option value="${esc(s.id)}"${s.id === state.spec.id ? " selected" : ""}>${esc(s.flag)} ${esc(s.shortLabel)}</option>`,
+              `<option value="${esc(s.id)}"${s.id === state.spec.id ? " selected" : ""}>${esc(s.shortLabel)}</option>`,
           ).join("")}
         </select>
       </div>
@@ -926,7 +944,7 @@ function renderShell(root: HTMLElement): void {
 
     <main class="container">
       <section class="hero">
-        <h1 id="page-heading">${esc(state.spec.flag)} ${esc(state.spec.documentName)} Formatter</h1>
+        <h1 id="page-heading" class="hero-heading">${renderFlagSvg(state.spec.countryCode, "lg")} <span>${esc(state.spec.documentName)} Formatter</span></h1>
         <p class="hero-sub">
           Free, private passport &amp; visa photos that never leave your device. Auto-align, remove messy backgrounds, check compliance, and export a <strong>300-DPI ${esc(state.spec.sizeLabel)}</strong> JPEG + <strong>4×6" print sheet</strong>.
         </p>
@@ -1061,7 +1079,7 @@ function renderShell(root: HTMLElement): void {
     state.spec = next;
     state.bgColorOverride = null;
     const h1 = document.getElementById("page-heading");
-    if (h1) h1.textContent = `${next.flag} ${next.documentName} Formatter`;
+    if (h1) h1.innerHTML = `${renderFlagSvg(next.countryCode, "lg")} <span>${esc(next.documentName)} Formatter</span>`;
     if (state.landmarks && state.image) {
       state.crop = {
         ...computeAutoCropFromLandmarks(

@@ -1,7 +1,10 @@
+import type { CountryCode } from "../lib/flags";
+
 export interface DocumentSpec {
   id: string;
   slug: string;
   country: string;
+  countryCode: CountryCode;
   documentName: string;
   shortLabel: string;
   flag: string;
@@ -32,6 +35,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "us-passport",
     slug: "us-passport-photo",
     country: "United States",
+    countryCode: "US",
     documentName: "US Passport Photo",
     shortLabel: "US Passport (2×2\")",
     flag: "🇺🇸",
@@ -68,6 +72,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "us-visa-ds160",
     slug: "us-visa-ds160-photo",
     country: "United States",
+    countryCode: "US",
     documentName: "US Visa (DS-160) Photo",
     shortLabel: "US Visa DS-160",
     flag: "🇺🇸",
@@ -100,6 +105,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "dv-lottery",
     slug: "dv-lottery-photo",
     country: "United States",
+    countryCode: "US",
     documentName: "US DV Lottery (Green Card) Photo",
     shortLabel: "DV Lottery (2×2\")",
     flag: "🇺🇸",
@@ -132,6 +138,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "japan-visa",
     slug: "japan-visa-photo",
     country: "Japan",
+    countryCode: "JP",
     documentName: "Japan Visa Photo",
     shortLabel: "Japan Visa (45×45)",
     flag: "🇯🇵",
@@ -163,6 +170,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "japan-passport",
     slug: "japan-passport-photo",
     country: "Japan",
+    countryCode: "JP",
     documentName: "Japan Passport Photo",
     shortLabel: "Japan Passport (35×45)",
     flag: "🇯🇵",
@@ -194,6 +202,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "schengen-visa",
     slug: "schengen-visa-photo",
     country: "Schengen Area",
+    countryCode: "EU",
     documentName: "Schengen Visa Photo",
     shortLabel: "Schengen (35×45)",
     flag: "🇪🇺",
@@ -225,6 +234,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "uk-passport",
     slug: "uk-passport-photo",
     country: "United Kingdom",
+    countryCode: "GB",
     documentName: "UK Passport Photo",
     shortLabel: "UK Passport (35×45)",
     flag: "🇬🇧",
@@ -258,6 +268,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "canada-passport",
     slug: "canada-passport-photo",
     country: "Canada",
+    countryCode: "CA",
     documentName: "Canada Passport Photo",
     shortLabel: "Canada (50×70)",
     flag: "🇨🇦",
@@ -289,6 +300,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "india-oci-visa",
     slug: "india-oci-visa-photo",
     country: "India",
+    countryCode: "IN",
     documentName: "India OCI / e-Visa Photo",
     shortLabel: "India OCI / e-Visa",
     flag: "🇮🇳",
@@ -321,6 +333,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "china-visa",
     slug: "china-visa-photo",
     country: "China",
+    countryCode: "CN",
     documentName: "China Visa (COVA) Photo",
     shortLabel: "China Visa (33×48)",
     flag: "🇨🇳",
@@ -354,6 +367,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "australia-passport",
     slug: "australia-passport-photo",
     country: "Australia",
+    countryCode: "AU",
     documentName: "Australia Passport Photo",
     shortLabel: "Australia (35×45)",
     flag: "🇦🇺",
@@ -385,6 +399,7 @@ export const DOCUMENT_SPECS: readonly DocumentSpec[] = [
     id: "eu-id-card",
     slug: "eu-id-card-photo",
     country: "European Union",
+    countryCode: "DE",
     documentName: "EU / Germany ID Card Photo",
     shortLabel: "EU / Germany ID (35×45)",
     flag: "🇩🇪",

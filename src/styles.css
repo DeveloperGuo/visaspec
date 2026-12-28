@@ -153,6 +153,29 @@ body {
   padding: 24px 0 16px;
 }
 
+.flag-svg {
+  width: 20px;
+  height: 13px;
+  border-radius: 2.5px;
+  outline: 1px solid oklch(0 0 0 / 0.14);
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.flag-svg-lg {
+  width: 30px;
+  height: 20px;
+  border-radius: 4px;
+}
+
+.hero-heading,
+.heading-with-flag {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .hero h1 {
   margin: 0 0 6px;
   font-size: 30px;
@@ -1110,6 +1133,43 @@ body {
   gap: 7px;
 }
 
+.post-download-card[hidden] {
+  display: none !important;
+}
+
+.post-download-card {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--teal-soft);
+  border: 1px solid rgba(15, 118, 110, 0.25);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.post-download-card strong code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.72);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.post-download-card p {
+  margin: 0;
+  color: var(--ink-muted);
+  text-wrap: pretty;
+}
+
+.tip-btn {
+  align-self: flex-start;
+  text-decoration: none;
+}
+
 .country-chip {
   text-decoration: none;
   color: var(--ink);
@@ -1119,6 +1179,9 @@ body {
   padding: 6px 12px;
   font-size: 12.5px;
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   transition-property: background-color, border-color, color;
   transition-duration: 0.14s;
 }
@@ -1185,11 +1248,7 @@ body {
     border-radius: 14px;
   }
 
-  .btn[hidden] {
-  display: none !important;
-}
-
-.btn {
+  .btn {
     min-height: 44px;
   }
 
